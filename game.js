@@ -3236,11 +3236,6 @@ function drawHUD() {
     ctx.fillStyle = '#fff';
     ctx.fillText(`コース復帰まで ${Math.max(0, RESPAWN_DELAY - (p.offTime || 0)).toFixed(1)}`, W / 2, H * 0.22 + 26);
   }
-  if (p.penalty > 0 && game.state === 'race') {
-    ctx.font = 'bold 20px "DotGothic16", system-ui, sans-serif';
-    ctx.fillStyle = '#ff6b4a';
-    ctx.fillText(`ペナルティ 低速走行 ${p.penalty.toFixed(1)}`, W / 2, H * 0.22);
-  }
   if (p.respawnFlash > 0) {
     ctx.fillStyle = `rgba(255,255,255,${p.respawnFlash * 0.6})`;
     ctx.fillRect(0, 0, W, H);
