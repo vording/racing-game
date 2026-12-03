@@ -1,10 +1,22 @@
 'use strict';
 
-// ===== 設定 =====
+// =====================================================================
+//  単位：1 = 10cm（0.1m）。速度は 単位/秒（1 単位/秒 = 0.36 km/h）
+// =====================================================================
+const U = 10;                  // 1m あたりの単位数
+const G = 9.81 * U;            // 重力加速度
 const TOTAL_LAPS = 3;
-const ROAD_HALF = 75;          // 道幅の半分(px)
-const SAMPLE_SPACING = 10;     // コース中心線のサンプル間隔(px)
-const CAR_RADIUS = 15;
+const ROAD_HALF = 7.5 * U;     // 道幅 15m
+const KERB_W = 1.2 * U;        // 縁石の幅
+const RAIL_OFF = ROAD_HALF + 17 * U; // ガードレールまでの距離（コース中心から）
+const GRAVEL_W = 11 * U;       // グラベル（砂利）ゾーンの幅
+const SAMPLE_SPACING = 1 * U;  // 中心線のサンプル間隔 1m
+const TRACK_SCALE = 3.4;
+
+// 車の寸法（一般的なスポーツカー相当）
+const CAR = { length: 4.5 * U, width: 1.85 * U, height: 1.3 * U, wheelbase: 2.6 * U, track: 1.6 * U, wheelR: 0.33 * U };
+const CAR_CIRCLE_R = 0.95 * U;               // 当たり判定の円（前後に 2 つ）
+const CAR_CIRCLE_OFF = 1.25 * U;
 
 // コースの制御点（閉じたループ。Catmull-Rom スプラインで滑らかにつなぐ）
 const CONTROL_POINTS = [
@@ -12,7 +24,7 @@ const CONTROL_POINTS = [
   [1500, 1050], [1900, 800], [2000, 450], [2400, 350], [2750, 550], [2800, 1000],
   [2550, 1300], [2700, 1650], [2400, 1900], [1500, 1850], [1100, 1600], [800, 1900],
   [500, 1900], [400, 1650],
-];
+].map(([x, y]) => [x * TRACK_SCALE, y * TRACK_SCALE]);
 
 // ===== コース生成 =====
 function catmull(p0, p1, p2, p3, t) {
@@ -21,24 +33,29 @@ function catmull(p0, p1, p2, p3, t) {
   return [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])];
 }
 
+function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
 function buildTrack(cp) {
-  // 細かく分割
   const dense = [];
   const n = cp.length;
   for (let i = 0; i < n; i++) {
     const p0 = cp[(i - 1 + n) % n], p1 = cp[i], p2 = cp[(i + 1) % n], p3 = cp[(i + 2) % n];
-    for (let s = 0; s < 60; s++) dense.push(catmull(p0, p1, p2, p3, s / 60));
+    for (let s = 0; s < 200; s++) dense.push(catmull(p0, p1, p2, p3, s / 200));
   }
   // 弧長で等間隔に再サンプリング
   const pts = [dense[0]];
   let acc = 0;
   for (let i = 1; i <= dense.length; i++) {
     const a = dense[i - 1], b = dense[i % dense.length];
-    let seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
     let start = 0;
     while (acc + (seg - start) >= SAMPLE_SPACING) {
-      const need = SAMPLE_SPACING - acc;
-      start += need;
+      start += SAMPLE_SPACING - acc;
       const t = start / seg;
       pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
       acc = 0;
@@ -48,42 +65,149 @@ function buildTrack(cp) {
   if (Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) < SAMPLE_SPACING * 0.5) pts.pop();
 
   const N = pts.length;
+  const at = (i) => pts[((i % N) + N) % N];
   const tangents = pts.map((p, i) => {
-    const a = pts[(i - 1 + N) % N], b = pts[(i + 1) % N];
+    const a = at(i - 1), b = at(i + 1);
     return Math.atan2(b[1] - a[1], b[0] - a[0]);
   });
+  // 曲率（正 = 右カーブ）。少しならす
+  const k = 4;
+  const rawK = pts.map((p, i) => angleDiff(tangents[(i + k) % N], tangents[(i - k + N) % N]) / (2 * k * SAMPLE_SPACING));
+  const curv = rawK.map((_, i) => {
+    let s = 0;
+    for (let j = -6; j <= 6; j++) s += rawK[(i + j + N) % N];
+    return s / 13;
+  });
+
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of pts) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
-  return { pts, tangents, N, bounds: { minX, minY, maxX, maxY } };
+  const track = { pts, tangents, curv, N, length: N * SAMPLE_SPACING, bounds: { minX, minY, maxX, maxY } };
+
+  // 中心線までの最短距離（自分の近くの区間 self と、それ以外 other に分けて返す）
+  const grid = new Map();
+  const CELL = 40 * U;
+  pts.forEach(([x, y], i) => {
+    const key = Math.floor(x / CELL) + ',' + Math.floor(y / CELL);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(i);
+  });
+  track.clearance = (x, y, selfIdx, window) => {
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+    let other = Infinity, self = Infinity;
+    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+      const list = grid.get(gx + ',' + gy);
+      if (!list) continue;
+      for (const j of list) {
+        const d = Math.hypot(pts[j][0] - x, pts[j][1] - y);
+        let isSelf = false;
+        if (selfIdx != null) {
+          const di = Math.abs(j - selfIdx);
+          isSelf = Math.min(di, N - di) <= window;
+        }
+        if (isSelf) self = Math.min(self, d); else other = Math.min(other, d);
+      }
+    }
+    return { other, self };
+  };
+
+  // 縁石：きついカーブ（半径 120m 未満）の前後
+  const kerb = new Array(N).fill(false);
+  for (let i = 0; i < N; i++) if (Math.abs(curv[i]) > 1 / (120 * U)) for (let j = -12; j <= 12; j++) kerb[(i + j + N) % N] = true;
+  // グラベル：半径 90m 未満のカーブの外側（-1:左, 1:右, 0:なし）
+  const gravel = new Array(N).fill(0);
+  for (let i = 0; i < N; i++) if (Math.abs(curv[i]) > 1 / (90 * U)) {
+    const side = curv[i] > 0 ? -1 : 1;
+    for (let j = -20; j <= 35; j++) gravel[(i + j + N) % N] = side;
+  }
+  // ガードレール：他の区間と干渉しない場所だけ
+  const rail = { [-1]: new Array(N).fill(false), [1]: new Array(N).fill(false) };
+  for (let i = 0; i < N; i++) {
+    const a = tangents[i], rx = -Math.sin(a), ry = Math.cos(a);
+    for (const s of [-1, 1]) {
+      const x = pts[i][0] + rx * RAIL_OFF * s, y = pts[i][1] + ry * RAIL_OFF * s;
+      const c = track.clearance(x, y, i, 120);
+      rail[s][i] = c.other > RAIL_OFF + 4 * U && c.self > RAIL_OFF - 2 * U;
+    }
+  }
+  // 30m 未満の短い区間（途切れ・切れ端）をならす
+  for (const s of [-1, 1]) {
+    const r = rail[s];
+    for (const val of [false, true]) {
+      let i = 0;
+      while (i < N && r[i] === val) i++;
+      if (i >= N) continue;
+      const startAt = i;
+      for (let c = 0; c < N;) {
+        const j0 = (startAt + c) % N;
+        if (r[j0] !== val) { c++; continue; }
+        let run = 0;
+        while (run < N && r[(j0 + run) % N] === val) run++;
+        if (run < 30) for (let q = 0; q < run; q++) r[(j0 + q) % N] = !val;
+        c += run;
+      }
+    }
+  }
+  // グラベルは他の区間と重ならないところだけ
+  for (let i = 0; i < N; i++) if (gravel[i]) {
+    const s = gravel[i], a = tangents[i];
+    const off = ROAD_HALF + KERB_W + GRAVEL_W;
+    const c = track.clearance(pts[i][0] - Math.sin(a) * off * s, pts[i][1] + Math.cos(a) * off * s, i, 120);
+    if (c.other < off + 2 * U || c.self < off - 2 * U) gravel[i] = 0;
+  }
+  Object.assign(track, { kerb, gravel, rail });
+
+  // AI 用の速度プロファイル（v = √(μgR) と、ブレーキ距離から逆算）
+  track.speedProfile = (mu, brake, vmax) => {
+    const v = curv.map((c) => Math.min(vmax, Math.sqrt(mu * G / Math.max(Math.abs(c), 1e-6))));
+    for (let pass = 0; pass < 2; pass++)
+      for (let i = N - 1; i >= 0; i--) {
+        const nv = v[(i + 1) % N];
+        v[i] = Math.min(v[i], Math.sqrt(nv * nv + 2 * brake * SAMPLE_SPACING));
+      }
+    return v;
+  };
+  return track;
 }
 
 const track = buildTrack(CONTROL_POINTS);
-
-function angleDiff(a, b) {
-  let d = a - b;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
 
 function nearestIndex(x, y, hint) {
   const { pts, N } = track;
   let best = -1, bestD = Infinity;
   const scan = (i) => {
-    const p = pts[(i + N) % N];
+    const j = (i + N) % N, p = pts[j];
     const d = (p[0] - x) ** 2 + (p[1] - y) ** 2;
-    if (d < bestD) { bestD = d; best = (i + N) % N; }
+    if (d < bestD) { bestD = d; best = j; }
   };
   if (hint == null) for (let i = 0; i < N; i++) scan(i);
-  else for (let i = hint - 30; i <= hint + 30; i++) scan(i);
-  // 見失った場合は全探索
-  if (hint != null && bestD > (ROAD_HALF * 4) ** 2) return nearestIndex(x, y, null);
+  else for (let i = hint - 25; i <= hint + 25; i++) scan(i);
+  if (hint != null && bestD > (RAIL_OFF * 1.5) ** 2) return nearestIndex(x, y, null);
   return { idx: best, dist: Math.sqrt(bestD) };
 }
 
 // ===== 車 =====
-const COLORS = ['#e63946', '#1d7cf2', '#2ecc71', '#f39c12', '#9b59b6', '#ecf0f1'];
+const COLORS = ['#d7263d', '#1e5bd8', '#1f9e57', '#f29e1d', '#7a3fb0', '#e9edf0'];
 const NAMES = ['あなた', 'ブルー', 'グリーン', 'オレンジ', 'パープル', 'ホワイト'];
+
+// 物理パラメータ（実車のスポーツカー程度：約 300 馬力 / 1300kg）
+const PHYS = {
+  powerPerMass: 175 * U * U,   // 出力/質量 [W/kg] を単位系に換算
+  tractionAccel: 7.5 * U,      // 駆動輪で出せる最大加速度
+  dragK: 4.4e-5,               // 空気抵抗（v² に比例）
+  rolling: 0.15 * U,
+  brake: 11 * U,               // 最大減速度 約 1.1G
+  reverseAccel: 3 * U, maxReverse: 10 * U,
+  mu: 1.35,                    // タイヤのグリップ（スポーツタイヤ相当）
+  driftMu: 0.45,
+  steerMax: 0.55,              // 最大舵角（rad）
+};
+const SURFACES = {
+  asphalt: { mu: 1, drag: 0, rough: 0 },
+  kerb: { mu: 0.95, drag: 0, rough: 0.6 },
+  grass: { mu: 0.55, drag: 2.5 * U, dragV: 0.6, rough: 0.4 },
+  gravel: { mu: 0.45, drag: 6 * U, dragV: 1.6, rough: 1 },
+};
+const GEAR_TOP_KMH = [62, 100, 138, 176, 214, 260];
 
 class Car {
   constructor(id, isPlayer, idx, lateral) {
@@ -97,80 +221,134 @@ class Car {
     this.angle = a;
     this.vx = 0; this.vy = 0;
     this.idx = idx;
+    this.lat = lateral;
     this.lap = 0;
     this.lapStart = null;
     this.lapTimes = [];
     this.finished = false;
     this.finishTime = 0;
+    this.surface = 'asphalt';
     this.offroad = false;
-    this.drifting = false;
-    // AI のパラメータ
-    this.skill = 0.86 + Math.random() * 0.1;
-    this.laneOffset = 0;
-    this.lanePhase = Math.random() * 10;
+    this.steer = 0;          // 実際の舵（入力をなめらかにしたもの）
+    this.slip = 0;
+    this.yaw = 0;
+    this.gear = 1; this.rpm = 900;
+    this.skill = 0.9 + Math.random() * 0.06;
+    this.homeLane = 0;       // AI がふだん走るライン（中心線からの横位置）
+    this.laneOffset = lateral;
+    this.laneTarget = lateral;
+    this.laneHold = 0;
     this.input = { up: false, down: false, left: false, right: false, drift: false, steer: 0 };
   }
   get speed() { return Math.hypot(this.vx, this.vy); }
   get progress() { return this.lap * track.N + this.idx; }
+  circles() {
+    const fx = Math.cos(this.angle) * CAR_CIRCLE_OFF, fy = Math.sin(this.angle) * CAR_CIRCLE_OFF;
+    return [[this.x + fx, this.y + fy], [this.x - fx, this.y - fy]];
+  }
 }
 
-const PHYS = {
-  accel: 330, brake: 600, reverse: 180, maxSpeed: 560, maxReverse: 160,
-  drag: 0.35, turnRate: 2.7, grip: 9, driftGrip: 1.6, offroadMax: 230, offroadDrag: 2.2,
-};
+function steerLimit(v) { return PHYS.steerMax / (1 + Math.abs(v) / (25 * U)); }
 
-function updateCar(car, dt, raceTime) {
+function updateCar(car, dt, raceTime, frozen) {
   const inp = car.input;
+  const surf = SURFACES[car.surface];
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
-  const rx = -fy, ry = fx;
   let vf = car.vx * fx + car.vy * fy;
-  let vr = car.vx * rx + car.vy * ry;
+  let vr = car.vx * -fy + car.vy * fx;
+  const v = Math.abs(vf);
 
-  const maxSpd = (car.offroad ? PHYS.offroadMax : PHYS.maxSpeed) * (car.isPlayer ? 1 : car.speedMul || 1);
+  if (car.finished && car.isPlayer) { inp.up = false; inp.down = vf > 20; inp.drift = false; }
+  const mu = PHYS.mu * surf.mu * (car.isPlayer ? 1 : (car.muMul || 1));
 
-  if (car.finished && car.isPlayer) { inp.up = false; inp.down = false; }
-  if (inp.up) {
-    if (vf < maxSpd) vf += PHYS.accel * dt * (1 - Math.max(0, vf) / (maxSpd * 1.15));
+  // 縦方向：エンジン（出力制限＋トラクション制限）・ブレーキ・抵抗
+  let a = 0;
+  if (frozen) {
+    vf = 0;
+  } else if (inp.up) {
+    if (vf >= -5) a += Math.min(PHYS.tractionAccel * surf.mu, PHYS.powerPerMass * (car.isPlayer ? 1 : car.powerMul || 1) / Math.max(v, 1));
+    else a += PHYS.brake;
   } else if (inp.down) {
-    if (vf > 0) vf -= PHYS.brake * dt;
-    else if (vf > -PHYS.maxReverse) vf -= PHYS.reverse * dt;
+    if (vf > 5) a -= PHYS.brake * Math.min(1, surf.mu * 1.05);
+    else if (vf > -PHYS.maxReverse) a -= PHYS.reverseAccel;
   }
-  vf -= vf * PHYS.drag * dt;
-  if (car.offroad) {
-    vf -= vf * PHYS.offroadDrag * dt;
-    if (vf > maxSpd) vf -= (vf - maxSpd) * 3 * dt;
+  const resist = PHYS.dragK * vf * vf + PHYS.rolling + (surf.drag || 0) + (surf.dragV || 0) * v;
+  if (!frozen) {
+    let nvf = vf + a * dt;
+    if (vf > 0) nvf -= resist * dt; else if (vf < 0) nvf += resist * dt;
+    // 抵抗だけで符号が反転しないように
+    if (!inp.up && !inp.down && Math.sign(nvf) !== Math.sign(vf)) nvf = 0;
+    if (inp.down && vf > 0 && nvf < 0) nvf = 0;
+    vf = nvf;
+    if (!inp.up && !inp.down && Math.abs(vf) < 3) vf = 0;
   }
-  if (!inp.up && !inp.down && Math.abs(vf) < 8) vf = 0;
 
-  // ハンドル
-  let steer = inp.steer;
-  if (steer === 0) steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-  const spdFactor = Math.max(-1, Math.min(1, vf / 120));
-  const highSpeedDamp = 1 - 0.35 * Math.min(1, Math.abs(vf) / PHYS.maxSpeed);
-  const driftBoost = inp.drift ? 1.35 : 1;
-  car.angle += steer * PHYS.turnRate * spdFactor * highSpeedDamp * driftBoost * dt;
+  // ハンドル（入力をなめらかに。速度が上がるほど舵角は小さく）
+  let target = inp.steer;
+  if (!target) target = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  const rate = car.isPlayer ? (target === 0 ? 5 : 3.2) : 6;
+  car.steer += Math.max(-rate * dt, Math.min(rate * dt, target - car.steer));
+  const delta = car.steer * steerLimit(vf);
 
-  // 横方向のグリップ
-  car.drifting = inp.drift && Math.abs(vf) > 150;
-  const grip = car.drifting ? PHYS.driftGrip : PHYS.grip;
-  vr *= Math.exp(-grip * dt);
-  if (car.drifting) vf -= vf * 0.25 * dt;
+  // ヨー（自転車モデル）。グリップの限界を超えて曲がれない＝アンダーステア
+  let yaw = vf * Math.tan(delta) / CAR.wheelbase;
+  const drifting = inp.drift && v > 12 * U;
+  const yawLimit = mu * G / Math.max(v, 1);
+  if (drifting) yaw = Math.max(-yawLimit * 2.4, Math.min(yawLimit * 2.4, yaw * 1.6));
+  else yaw = Math.max(-yawLimit * 1.04, Math.min(yawLimit * 1.04, yaw));
+  car.angle += yaw * dt;
+  car.yaw = yaw;
 
+  // 速度ベクトルはそのまま、新しい車体の向きに分解し直す → 横滑り成分が生まれる
+  const wx = fx * vf - fy * vr, wy = fy * vf + fx * vr;
   const nfx = Math.cos(car.angle), nfy = Math.sin(car.angle);
-  car.vx = nfx * vf + -nfy * vr;
+  vf = wx * nfx + wy * nfy;
+  vr = -wx * nfy + wy * nfx;
+  // タイヤが出せる横方向の力（μg）の分だけ横滑りを打ち消す
+  const latMu = drifting ? PHYS.driftMu * surf.mu : mu;
+  const latFix = latMu * G * dt;
+  vr = Math.abs(vr) <= latFix ? 0 : vr - Math.sign(vr) * latFix;
+  if (drifting) vf -= Math.sign(vf) * 1.2 * U * dt;
+  car.slip = vr;
+
+  car.vx = nfx * vf - nfy * vr;
   car.vy = nfy * vf + nfx * vr;
   car.x += car.vx * dt;
   car.y += car.vy * dt;
 
-  // ブレーキ痕
-  if (Math.abs(vr) > 70 || (inp.down && vf > 250)) addSkid(car);
+  // ブレーキ痕（横滑り・急ブレーキ）
+  if ((Math.abs(vr) > 2.5 * U || (inp.down && vf > 8 * U && drifting)) && (car.surface === 'asphalt' || car.surface === 'kerb')) addSkid(car);
   else car.lastSkid = null;
 
-  // コース上の位置と周回判定
+  // コース上の位置
   const prevIdx = car.idx;
   const near = nearestIndex(car.x, car.y, car.idx);
   car.idx = near.idx;
-  car.offroad = near.dist > ROAD_HALF + 6;
+  const p = track.pts[car.idx], ta = track.tangents[car.idx];
+  car.lat = (car.x - p[0]) * -Math.sin(ta) + (car.y - p[1]) * Math.cos(ta);
+  const al = Math.abs(car.lat), side = Math.sign(car.lat) || 1;
+  if (al <= ROAD_HALF) car.surface = 'asphalt';
+  else if (al <= ROAD_HALF + KERB_W && track.kerb[car.idx]) car.surface = 'kerb';
+  else if (track.gravel[car.idx] === side && al <= ROAD_HALF + KERB_W + GRAVEL_W) car.surface = 'gravel';
+  else car.surface = 'grass';
+  car.offroad = car.surface === 'grass' || car.surface === 'gravel';
+
+  // ガードレール
+  const limit = RAIL_OFF - CAR.width * 0.6;
+  if (track.rail[side][car.idx] && al > limit) {
+    const rx = -Math.sin(ta) * side, ry = Math.cos(ta) * side;
+    car.x -= rx * (al - limit); car.y -= ry * (al - limit);
+    const vn = car.vx * rx + car.vy * ry;
+    if (vn > 0) {
+      car.vx -= rx * vn * 1.25; car.vy -= ry * vn * 1.25;
+      const scrape = Math.exp(-1.5 * dt);
+      car.vx *= scrape; car.vy *= scrape;
+      if (car.isPlayer) sound.bump(Math.min(1, vn / (15 * U)));
+    }
+    car.lat = limit * side;
+  }
+
+  // 周回判定
   const d = car.idx - prevIdx;
   if (d < -track.N / 2) {
     car.lap++;
@@ -184,113 +362,164 @@ function updateCar(car, dt, raceTime) {
   } else if (d > track.N / 2) {
     car.lap--;
   }
+
+  // ギアと回転数（表示・エンジン音用）
+  const kmh = Math.abs(vf) * 0.36;
+  let g = 1;
+  while (g < GEAR_TOP_KMH.length && kmh > GEAR_TOP_KMH[g - 1] * 0.94) g++;
+  car.gear = vf < -1 ? 0 : g;
+  const lo = g > 1 ? GEAR_TOP_KMH[g - 2] * 0.94 : 0;
+  const hi = GEAR_TOP_KMH[g - 1];
+  let targetRpm = car.gear === 0 ? 1500 + kmh * 150 : 1000 + 7000 * (g > 1 ? 0.55 + 0.45 * (kmh - lo) / (hi - lo) : Math.min(1, kmh / hi));
+  if (inp.up && (frozen || v < 2 * U)) targetRpm = Math.max(targetRpm, 6000); // 空ぶかし
+  car.rpm += (Math.max(targetRpm, 900) - car.rpm) * Math.min(1, 10 * dt);
 }
 
 // ===== AI =====
+let aiProfile = null;
+
+// 前方 35m 以内で、同じラインにいる一番近い車を探す
+function findBlocker(car) {
+  const N = track.N;
+  let block = null, gap = Infinity;
+  for (const o of game.cars) {
+    if (o === car) continue;
+    const d = ((o.idx - car.idx + N) % N) * SAMPLE_SPACING;
+    if (d > 35 * U || d >= gap) continue;
+    if (Math.abs(o.lat - car.lat) > CAR.width + 0.8 * U) continue;
+    block = o; gap = d;
+  }
+  return { block, gap };
+}
+
 function updateAI(car, dt, player) {
   const { pts, tangents, N } = track;
-  const spd = car.speed;
-  car.lanePhase += dt * 0.4;
-  car.laneOffset = Math.sin(car.lanePhase) * 25;
+  const v = car.speed;
 
-  const look = Math.round(7 + spd / 30);
-  const ti = (car.idx + look) % N;
+  // 前の車をよける：空いている側のラインに移る。すぐ後ろなら速度を合わせる
+  const { block, gap } = findBlocker(car);
+  let follow = Infinity;
+  if (block) {
+    const lim = ROAD_HALF - 1.4 * U;
+    const sideA = block.lat - 3.4 * U, sideB = block.lat + 3.4 * U;
+    let want = Math.abs(sideA - car.lat) <= Math.abs(sideB - car.lat) ? sideA : sideB;
+    if (Math.abs(want) > lim) want = want === sideA ? sideB : sideA;
+    car.laneTarget = Math.max(-lim, Math.min(lim, want));
+    car.laneHold = 1.5;
+    const closing = v - block.speed;
+    if (closing > 0) follow = block.speed + Math.max(0, gap - 9 * U) * 0.8;
+  } else if ((car.laneHold -= dt) <= 0) {
+    car.laneTarget = car.homeLane;
+  }
+  const latStep = 3 * U * dt; // 横移動は 3m/s まで
+  car.laneOffset += Math.max(-latStep, Math.min(latStep, car.laneTarget - car.laneOffset));
+
+  // ピュアパシュート：前方の目標点に向けて舵を切る
+  const ld = 9 * U + v * 0.45;
+  const ti = (car.idx + Math.round(ld / SAMPLE_SPACING)) % N;
   const ta = tangents[ti];
   const tx = pts[ti][0] - Math.sin(ta) * car.laneOffset;
   const ty = pts[ti][1] + Math.cos(ta) * car.laneOffset;
-  const desired = Math.atan2(ty - car.y, tx - car.x);
-  const diff = angleDiff(desired, car.angle);
-  car.input.steer = Math.max(-1, Math.min(1, diff * 2.8));
+  const dist = Math.hypot(tx - car.x, ty - car.y);
+  const alpha = angleDiff(Math.atan2(ty - car.y, tx - car.x), car.angle);
+  const delta = Math.atan(2 * CAR.wheelbase * Math.sin(alpha) / Math.max(dist, 1));
+  car.input.steer = Math.max(-1, Math.min(1, delta / steerLimit(v)));
 
-  // 先のカーブのきつさから目標速度を決める
-  let curve = 0;
-  for (let k = 5; k <= 45; k += 5) curve = Math.max(curve, Math.abs(angleDiff(tangents[(car.idx + k) % N], tangents[car.idx])));
-  // ラバーバンド（離されすぎ・離しすぎを少し補正）
-  const gap = (player.progress - car.progress) / N;
-  car.speedMul = car.skill * (1 + Math.max(-0.08, Math.min(0.08, gap * 0.12)));
-  const target = PHYS.maxSpeed * car.speedMul * (1 - Math.min(0.6, curve * 0.55));
+  // 速度：曲率から作った目標速度に合わせる。離されすぎ・離しすぎを少しだけ補正
+  const behind = (player.progress - car.progress) / N;
+  const band = 1 + Math.max(-0.05, Math.min(0.05, behind * 0.1));
+  car.muMul = band;
+  car.powerMul = car.skill * band;
+  const look = Math.round(3 + v * 0.04);
+  const target = Math.min(follow, aiProfile[(car.idx + look) % N] * car.skill * band);
 
-  const reversing = Math.abs(diff) > 2.2 && spd < 60;
-  if (reversing) {
+  if (car.offroad && v < 3 * U && Math.abs(alpha) > 1.6) {
     car.input.up = false; car.input.down = true; car.input.steer = -car.input.steer;
-  } else if (spd > target + 30) {
-    car.input.up = false; car.input.down = true;
+  } else if (v > target * 1.02) {
+    car.input.up = false; car.input.down = v > target * 1.06;
   } else {
-    car.input.up = spd < target; car.input.down = false;
+    car.input.up = true; car.input.down = false;
   }
   car.input.drift = false;
-  if (car.finished) { car.input.up = false; car.input.down = car.speed > 20; }
+  if (car.finished) { car.input.up = false; car.input.down = v > 20 * U; }
 }
 
-// ===== 車同士の衝突 =====
+// ===== 車同士の衝突（前後 2 つの円で近似）=====
 function collideCars(cars) {
   for (let i = 0; i < cars.length; i++) {
     for (let j = i + 1; j < cars.length; j++) {
       const a = cars[i], b = cars[j];
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const d = Math.hypot(dx, dy);
-      const min = CAR_RADIUS * 2;
-      if (d > 0 && d < min) {
+      if (Math.abs(a.x - b.x) > 6 * U || Math.abs(a.y - b.y) > 6 * U) continue;
+      for (const ca of a.circles()) for (const cb of b.circles()) {
+        const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
+        const d = Math.hypot(dx, dy);
+        const min = CAR_CIRCLE_R * 2;
+        if (d <= 0 || d >= min) continue;
         const nx = dx / d, ny = dy / d;
         const push = (min - d) / 2;
         a.x -= nx * push; a.y -= ny * push;
         b.x += nx * push; b.y += ny * push;
         const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
         if (rel < 0) {
-          const imp = -rel * 0.8 / 2;
+          const imp = -rel * 0.6 / 2;
           a.vx -= nx * imp; a.vy -= ny * imp;
           b.vx += nx * imp; b.vy += ny * imp;
-          if (a.isPlayer || b.isPlayer) sound.bump(Math.min(1, -rel / 300));
+          if (a.isPlayer || b.isPlayer) sound.bump(Math.min(1, -rel / (10 * U)));
         }
       }
     }
   }
 }
 
-// ===== 障害物（観客席・柱・木）=====
-// { type: 'circle', x, y, r } または { type: 'box', x, y, angle, hw, hh }（hw: 前後方向の半分, hh: 横方向の半分）
+// ===== 障害物（観客席・柱・木など）=====
+// { type: 'circle', x, y, r } または { type: 'box', x, y, angle, hw, hh }
 const obstacles = [];
 function collideObstacles(car) {
-  for (const o of obstacles) {
-    let nx, ny, dist;
-    if (o.type === 'circle') {
-      const dx = car.x - o.x, dy = car.y - o.y;
-      if (Math.abs(dx) > o.r + CAR_RADIUS || Math.abs(dy) > o.r + CAR_RADIUS) continue;
-      dist = Math.hypot(dx, dy);
-      if (dist >= o.r + CAR_RADIUS || dist === 0) continue;
-      nx = dx / dist; ny = dy / dist;
-      dist -= o.r;
-    } else {
-      const c = Math.cos(o.angle), s = Math.sin(o.angle);
-      const dx = car.x - o.x, dy = car.y - o.y;
-      const lx = dx * c + dy * s, ly = -dx * s + dy * c;
-      const qx = Math.max(-o.hw, Math.min(o.hw, lx)), qy = Math.max(-o.hh, Math.min(o.hh, ly));
-      let ex = lx - qx, ey = ly - qy;
-      dist = Math.hypot(ex, ey);
-      if (dist >= CAR_RADIUS) continue;
-      if (dist === 0) { // 中に入り込んだ場合は一番近い辺から外へ
-        const px = o.hw - Math.abs(lx), py = o.hh - Math.abs(ly);
-        if (px < py) { ex = Math.sign(lx) || 1; ey = 0; dist = -px; } else { ex = 0; ey = Math.sign(ly) || 1; dist = -py; }
-      } else { ex /= dist; ey /= dist; }
-      nx = ex * c - ey * s; ny = ex * s + ey * c;
-    }
-    const push = CAR_RADIUS - dist;
-    car.x += nx * push; car.y += ny * push;
-    const vn = car.vx * nx + car.vy * ny;
-    if (vn < 0) {
-      car.vx -= nx * vn * 1.3; car.vy -= ny * vn * 1.3;
-      car.vx *= 0.85; car.vy *= 0.85;
-      if (car.isPlayer) sound.bump(Math.min(1, -vn / 300));
+  for (const [cx, cy] of car.circles()) {
+    for (const o of obstacles) {
+      let nx, ny, dist;
+      if (o.type === 'circle') {
+        const dx = cx - o.x, dy = cy - o.y;
+        const lim = o.r + CAR_CIRCLE_R;
+        if (Math.abs(dx) > lim || Math.abs(dy) > lim) continue;
+        dist = Math.hypot(dx, dy);
+        if (dist >= lim || dist === 0) continue;
+        nx = dx / dist; ny = dy / dist;
+        dist -= o.r;
+      } else {
+        const c = Math.cos(o.angle), s = Math.sin(o.angle);
+        const dx = cx - o.x, dy = cy - o.y;
+        const reach = o.hw + o.hh + CAR_CIRCLE_R;
+        if (Math.abs(dx) > reach || Math.abs(dy) > reach) continue;
+        const lx = dx * c + dy * s, ly = -dx * s + dy * c;
+        const qx = Math.max(-o.hw, Math.min(o.hw, lx)), qy = Math.max(-o.hh, Math.min(o.hh, ly));
+        let ex = lx - qx, ey = ly - qy;
+        dist = Math.hypot(ex, ey);
+        if (dist >= CAR_CIRCLE_R) continue;
+        if (dist === 0) {
+          const px = o.hw - Math.abs(lx), py = o.hh - Math.abs(ly);
+          if (px < py) { ex = Math.sign(lx) || 1; ey = 0; dist = -px; } else { ex = 0; ey = Math.sign(ly) || 1; dist = -py; }
+        } else { ex /= dist; ey /= dist; }
+        nx = ex * c - ey * s; ny = ex * s + ey * c;
+      }
+      const push = CAR_CIRCLE_R - dist;
+      car.x += nx * push; car.y += ny * push;
+      const vn = car.vx * nx + car.vy * ny;
+      if (vn < 0) {
+        car.vx -= nx * vn * 1.3; car.vy -= ny * vn * 1.3;
+        car.vx *= 0.8; car.vy *= 0.8;
+        if (car.isPlayer) sound.bump(Math.min(1, -vn / (10 * U)));
+      }
     }
   }
 }
 
 // ===== ブレーキ痕 =====
 function addSkid(car) {
-  const back = 13;
+  const back = CAR.wheelbase / 2;
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
   const cx = car.x - fx * back, cy = car.y - fy * back;
-  const w = 11;
+  const w = CAR.track / 2;
   const L = [cx - fy * w, cy + fx * w], R = [cx + fy * w, cy - fx * w];
   if (car.lastSkid) {
     pushSkidQuad(car.lastSkid[0], L);
@@ -301,25 +530,40 @@ function addSkid(car) {
 
 // ===== サウンド（WebAudio）=====
 const sound = {
-  ctx: null, osc: null, gain: null,
+  ctx: null,
   init() {
     try {
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      this.osc = this.ctx.createOscillator();
-      this.osc.type = 'sawtooth';
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass'; filter.frequency.value = 900;
-      this.gain = this.ctx.createGain();
-      this.gain.gain.value = 0;
-      this.osc.connect(filter).connect(this.gain).connect(this.ctx.destination);
-      this.osc.start();
+      const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.master = ctx.createGain(); this.master.gain.value = 0;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400; lp.Q.value = 2;
+      this.lp = lp;
+      this.o1 = ctx.createOscillator(); this.o1.type = 'sawtooth';
+      this.o2 = ctx.createOscillator(); this.o2.type = 'square';
+      const g2 = ctx.createGain(); g2.gain.value = 0.35;
+      this.o1.connect(lp); this.o2.connect(g2).connect(lp);
+      lp.connect(this.master).connect(ctx.destination);
+      this.o1.start(); this.o2.start();
+      // タイヤのスキール音（ノイズ）
+      const buf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const noise = ctx.createBufferSource(); noise.buffer = buf; noise.loop = true;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2200; bp.Q.value = 6;
+      this.squeal = ctx.createGain(); this.squeal.gain.value = 0;
+      noise.connect(bp).connect(this.squeal).connect(ctx.destination);
+      noise.start();
     } catch (e) { this.ctx = null; }
   },
-  engine(speed, throttle) {
+  engine(car) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this.osc.frequency.setTargetAtTime(45 + speed * 0.28, t, 0.05);
-    this.gain.gain.setTargetAtTime(throttle ? 0.06 : 0.035, t, 0.1);
+    const f = car.rpm / 60 * 2; // 4 気筒：回転数の 2 倍が点火周波数
+    this.o1.frequency.setTargetAtTime(f, t, 0.03);
+    this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+    this.lp.frequency.setTargetAtTime(600 + car.rpm * 0.25 + (car.input.up ? 600 : 0), t, 0.05);
+    this.master.gain.setTargetAtTime(car.input.up ? 0.07 : 0.04, t, 0.08);
+    const sq = Math.min(1, Math.max(0, (Math.abs(car.slip) - 2 * U) / (8 * U)));
+    this.squeal.gain.setTargetAtTime(car.surface === 'asphalt' || car.surface === 'kerb' ? sq * 0.05 : 0, t, 0.05);
   },
   beep(freq, dur = 0.15) {
     if (!this.ctx) return;
@@ -330,8 +574,12 @@ const sound = {
     o.connect(g).connect(this.ctx.destination);
     o.start(); o.stop(this.ctx.currentTime + dur);
   },
-  bump(v) { if (v > 0.15) this.beep(90, 0.08 * v + 0.04); },
-  mute() { if (this.ctx) this.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1); },
+  bump(v) { if (v > 0.15) this.beep(70, 0.08 * v + 0.05); },
+  mute() {
+    if (!this.ctx) return;
+    this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
+    this.squeal.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+  },
 };
 
 // ===== 入力 =====
@@ -362,32 +610,35 @@ document.querySelectorAll('#touch .btn').forEach((el) => {
 const game = {
   state: 'title', // title | countdown | race | result
   cars: [], player: null, time: 0, countdown: 0, finishedCount: 0,
-  camX: 0, camY: 0, zoom: 1,
 };
 
-function loadBest() { try { return parseFloat(localStorage.getItem('turbo-best-lap')) || null; } catch (e) { return null; } }
-function saveBest(t) { try { localStorage.setItem('turbo-best-lap', String(t)); } catch (e) { /* 保存できない環境では無視 */ } }
+const BEST_KEY = 'turbo-best-lap-v2';
+function loadBest() { try { return parseFloat(localStorage.getItem(BEST_KEY)) || null; } catch (e) { return null; } }
+function saveBest(t) { try { localStorage.setItem(BEST_KEY, String(t)); } catch (e) { /* 保存できない環境では無視 */ } }
 let bestLap = loadBest();
+
+const GRID = Array.from({ length: 6 }, (_, i) => ({ back: 6 + i * 8, lat: (i % 2 ? 1 : -1) * 3.2 * U }));
 
 function startRace(byUser = true) {
   if (byUser && !sound.ctx) sound.init();
   if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
   clearSkids();
-  for (const m of carMeshes.values()) m.root.visible = true;
+  aiProfile = aiProfile || track.speedProfile(PHYS.mu * 0.97, PHYS.brake * 0.8, 72 * U);
   const N = track.N;
   game.cars = [];
-  // スターティンググリッド（プレイヤーは最後尾）
-  const slots = [[5, -32], [11, 32], [17, -32], [23, 32], [29, -32], [35, 32]];
+  // 実際のスターティンググリッドのように左右交互・8m 間隔で並べる（プレイヤーは最後尾）
   const order = [1, 2, 3, 4, 5, 0];
   order.forEach((id, i) => {
-    const [back, lat] = slots[i];
-    game.cars.push(new Car(id, id === 0, N - back, lat));
+    const car = new Car(id, id === 0, N - GRID[i].back, GRID[i].lat);
+    car.homeLane = (i % 3 - 1) * 1.5 * U;
+    game.cars.push(car);
   });
   game.player = game.cars.find((c) => c.isPlayer);
   game.time = 0;
   game.countdown = 3.999;
   game.lastBeep = 4;
   game.finishedCount = 0;
+  game.resultDelay = null;
   game.state = 'countdown';
   game.camAngle = game.player.angle;
   document.getElementById('overlay').classList.add('hidden');
@@ -437,14 +688,11 @@ function update(dt) {
 
   const p = game.player;
   for (const car of game.cars) {
-    if (car.isPlayer) {
-      Object.assign(car.input, keys, { steer: 0 });
-      if (!racing) { car.input.up = false; car.input.down = false; }
-    } else {
-      if (racing) updateAI(car, dt, p);
-      else { car.input.up = false; car.input.down = false; car.input.steer = 0; }
-    }
-    updateCar(car, dt, game.time);
+    if (car.isPlayer) Object.assign(car.input, keys, { steer: 0 });
+    else if (racing) updateAI(car, dt, p);
+    else Object.assign(car.input, { up: false, down: false, steer: 0 });
+    // スタート前は車を止めておく（アクセルで空ぶかしだけできる）
+    updateCar(car, dt, game.time, !racing);
   }
   collideCars(game.cars);
   for (const car of game.cars) collideObstacles(car);
@@ -454,37 +702,70 @@ function update(dt) {
     if (game.resultDelay <= 0) { game.resultDelay = null; finishRace(); }
   }
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
-  if (game.state === 'race') sound.engine(p.speed, p.input.up);
-
+  if (game.state === 'race' || game.state === 'countdown') sound.engine(p);
 }
 
-// ===== 3D 描画（Three.js）=====
-// 2D の座標 (x, y) を 3D の (x, z) に対応させる。y 軸が上。
+// =====================================================================
+//  3D 描画（Three.js）。2D の (x, y) を 3D の (x, z) に対応させる
+// =====================================================================
 const canvas = document.getElementById('c');
 const hud = document.getElementById('hud');
-const hctx = hud.getContext('2d');
-const ctx = hctx; // HUD 描画用
+const ctx = hud.getContext('2d');
 let W = 0, H = 0, DPR = 1;
+
+// 色指定（#rrggbb）を sRGB として正しく扱う
+THREE.ColorManagement.legacyMode = false;
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
 
-const SKY = 0x8ec5ea;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 1400, 5200);
+const HORIZON = new THREE.Color(0xc9dbe8);
+scene.fog = new THREE.Fog(HORIZON, 400 * U, 2200 * U);
+scene.background = HORIZON;
 
-const camera = new THREE.PerspectiveCamera(65, 1, 2, 9000);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 6000 * U);
 
-scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a6b3a, 0.75));
-const sun = new THREE.DirectionalLight(0xfff3dd, 0.9);
+// 空（グラデーションのドーム＋太陽）
+const SUN_DIR = new THREE.Vector3(0.5, 0.6, 0.3).normalize();
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color(0x2f6fbf) }, horizon: { value: HORIZON.clone() }, sunDir: { value: SUN_DIR } },
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; varying vec3 vDir;
+    void main(){ vec3 d = normalize(vDir); float h = clamp(d.y, 0.0, 1.0);
+      vec3 c = mix(horizon, top, pow(h, 0.5));
+      float s = max(dot(d, sunDir), 0.0);
+      c += vec3(1.0,0.92,0.75) * (pow(s, 600.0) * 3.0 + pow(s, 12.0) * 0.18);
+      gl_FragColor = vec4(c, 1.0); }`,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(5000 * U, 32, 16), skyMat);
+scene.add(sky);
+
+// 車の塗装やガラスの映り込み用の環境マップ（空と地面だけのシーンから生成）
+(function envMap() {
+  const pm = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMat));
+  const groundEnv = new THREE.Mesh(new THREE.CircleGeometry(99, 32), new THREE.MeshBasicMaterial({ color: 0x3f5a35 }));
+  groundEnv.rotation.x = -Math.PI / 2; groundEnv.position.y = -5;
+  envScene.add(groundEnv);
+  scene.environment = pm.fromScene(envScene, 0.02).texture;
+})();
+
+scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x4d5b3a, 0.55));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -450, right: 450, top: 450, bottom: -450, near: 10, far: 2000 });
-sun.shadow.bias = -0.0005;
+Object.assign(sun.shadow.camera, { left: -45 * U, right: 45 * U, top: 45 * U, bottom: -45 * U, near: 10, far: 400 * U });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.5;
 scene.add(sun, sun.target);
+const SUN_OFFSET = SUN_DIR.clone().multiplyScalar(200 * U);
 
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -509,56 +790,81 @@ function canvasTexture(w, h, draw, repeat = true) {
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return t;
 }
-function noise(g, w, h, base, amount, n) {
+function speckle(g, w, h, base, amount, n, size = 2) {
   g.fillStyle = base; g.fillRect(0, 0, w, h);
   for (let i = 0; i < n; i++) {
     const v = Math.random() * amount;
     g.fillStyle = Math.random() < 0.5 ? `rgba(255,255,255,${v})` : `rgba(0,0,0,${v})`;
-    g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+    g.fillRect(Math.random() * w, Math.random() * h, size, size);
   }
 }
-const roadTex = canvasTexture(256, 256, (g, w, h) => {
-  noise(g, w, h, '#53575c', 0.12, 6000);
-  g.fillStyle = 'rgba(255,255,255,.85)';
-  g.fillRect(w / 2 - 3, 0, 6, h / 2);           // センターの破線
-  g.fillRect(8, 0, 5, h); g.fillRect(w - 13, 0, 5, h); // 白線
+// 路面：幅 15m を 512px、長さ 15m で 1 リピート。両端に白線、走行ライン付近にタイヤのゴム跡
+const roadTex = canvasTexture(512, 512, (g, w, h) => {
+  speckle(g, w, h, '#4a4d51', 0.1, 40000, 1.5);
+  const grad = g.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0.0, 'rgba(0,0,0,0)'); grad.addColorStop(0.35, 'rgba(0,0,0,.16)');
+  grad.addColorStop(0.5, 'rgba(0,0,0,.2)'); grad.addColorStop(0.65, 'rgba(0,0,0,.16)'); grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#f2f2f2';
+  g.fillRect(4, 0, 9, h); g.fillRect(w - 13, 0, 9, h);
+  for (let i = 0; i < 40; i++) { // ひび・補修跡
+    g.strokeStyle = `rgba(20,20,20,${0.08 + Math.random() * 0.1})`; g.lineWidth = 1;
+    g.beginPath(); let x = 30 + Math.random() * (w - 60), y = Math.random() * h; g.moveTo(x, y);
+    for (let k = 0; k < 5; k++) { x += (Math.random() - 0.5) * 30; y += Math.random() * 20; g.lineTo(x, y); }
+    g.stroke();
+  }
 });
-const curbTex = canvasTexture(16, 64, (g, w, h) => {
-  g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, w, h);
-  g.fillStyle = '#d62828'; g.fillRect(0, 0, w, h / 2);
+const kerbTex = canvasTexture(16, 64, (g, w, h) => {
+  g.fillStyle = '#f1f1f1'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#c8202a'; g.fillRect(0, 0, w, h / 2);
+  g.fillStyle = 'rgba(0,0,0,.15)'; g.fillRect(0, 0, 2, h);
 });
-const grassTex = canvasTexture(256, 256, (g, w, h) => {
-  noise(g, w, h, '#4b8a43', 0.1, 9000);
-  g.fillStyle = 'rgba(255,255,255,.04)';
-  g.fillRect(0, 0, w / 2, h);
+const grassTex = canvasTexture(512, 512, (g, w, h) => {
+  speckle(g, w, h, '#4f7f3c', 0.08, 50000, 1.5);
+  g.fillStyle = 'rgba(255,255,255,.035)'; g.fillRect(0, 0, w / 2, h); // 芝刈りのしま模様
 });
-grassTex.repeat.set(70, 70);
+grassTex.repeat.set(1 / (20 * U), 1 / (20 * U));
+const gravelTex = canvasTexture(256, 256, (g, w, h) => speckle(g, w, h, '#b9a888', 0.25, 30000, 2));
+gravelTex.repeat.set(6, 1);
 const checkerTex = canvasTexture(64, 64, (g, w, h) => {
-  const s = 8;
+  const s = 16;
   for (let i = 0; i < w / s; i++) for (let j = 0; j < h / s; j++) {
-    g.fillStyle = (i + j) % 2 ? '#111' : '#fff'; g.fillRect(i * s, j * s, s, s);
+    g.fillStyle = (i + j) % 2 ? '#111' : '#f4f4f4'; g.fillRect(i * s, j * s, s, s);
   }
 });
 
 // ---- 地面 ----
 const center = { x: (track.bounds.minX + track.bounds.maxX) / 2, y: (track.bounds.minY + track.bounds.maxY) / 2 };
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshLambertMaterial({ map: grassTex }));
-ground.rotation.x = -Math.PI / 2;
-ground.position.set(center.x, 0, center.y);
-ground.receiveShadow = true;
-scene.add(ground);
+(function groundPlane() {
+  const geo = new THREE.PlaneGeometry(9000 * U, 9000 * U);
+  geo.rotateX(-Math.PI / 2);
+  // ワールド座標を UV に（芝のしま模様をワールドに固定）
+  const pos = geo.attributes.position, uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) + center.x, pos.getZ(i) + center.y);
+  const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: grassTex }));
+  ground.position.set(center.x, -3, center.y); // 路面やグラベルと重ならないよう少し下げる
+  ground.receiveShadow = true;
+  scene.add(ground);
+})();
 
 // ---- コースに沿った帯状メッシュ ----
-function makeStrip(offA, offB, y, vLen, mat) {
+// offA, offB：中心線からの横方向の距離、mask(i)：その区間を描くか、yB：B 側の高さ（縦の帯にも使う）
+function makeStrip({ offA, offB, y, vLen, mat, mask = () => true, yB = null }) {
   const { pts, tangents, N } = track;
   const pos = [], uv = [], idx = [];
-  for (let i = 0; i <= N; i++) {
-    const p = pts[i % N], a = tangents[i % N];
-    const rx = -Math.sin(a), ry = Math.cos(a);
-    pos.push(p[0] + rx * offA, y, p[1] + ry * offA, p[0] + rx * offB, y, p[1] + ry * offB);
-    const v = (i * SAMPLE_SPACING) / vLen;
-    uv.push(0, v, 1, v);
-    if (i < N) { const k = i * 2; idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+  let vtx = 0;
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    if (!mask(i) || !mask(j)) continue;
+    for (const k of [i, j]) {
+      const p = pts[k], a = tangents[k];
+      const rx = -Math.sin(a), ry = Math.cos(a);
+      const v = ((k === j && j === 0 ? N : k) * SAMPLE_SPACING) / vLen;
+      pos.push(p[0] + rx * offA, y, p[1] + ry * offA, p[0] + rx * offB, yB ?? y, p[1] + ry * offB);
+      uv.push(0, v, 1, v);
+    }
+    idx.push(vtx, vtx + 2, vtx + 1, vtx + 1, vtx + 2, vtx + 3);
+    vtx += 4;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -570,219 +876,351 @@ function makeStrip(offA, offB, y, vLen, mat) {
   scene.add(m);
   return m;
 }
-const roadMat = new THREE.MeshLambertMaterial({ map: roadTex, side: THREE.DoubleSide });
-const curbMat = new THREE.MeshLambertMaterial({ map: curbTex, side: THREE.DoubleSide });
-makeStrip(-ROAD_HALF, ROAD_HALF, 0.6, 200, roadMat);
-makeStrip(-ROAD_HALF - 12, -ROAD_HALF, 0.4, 48, curbMat);
-makeStrip(ROAD_HALF, ROAD_HALF + 12, 0.4, 48, curbMat);
+const polyMat = (o) => Object.assign(o, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+makeStrip({ offA: -ROAD_HALF, offB: ROAD_HALF, y: 0.15, vLen: 15 * U, mat: new THREE.MeshStandardMaterial(polyMat({ map: roadTex, roughness: 0.92, metalness: 0, side: THREE.DoubleSide })) });
+const kerbMat = new THREE.MeshStandardMaterial(polyMat({ map: kerbTex, roughness: 0.7, side: THREE.DoubleSide }));
+const gravelMat = new THREE.MeshLambertMaterial(polyMat({ map: gravelTex, side: THREE.DoubleSide }));
+for (const s of [-1, 1]) {
+  makeStrip({ offA: s * ROAD_HALF, offB: s * (ROAD_HALF + KERB_W), y: 0.25, yB: 0.6, vLen: 2 * U, mat: kerbMat, mask: (i) => track.kerb[i] });
+  makeStrip({ offA: s * (ROAD_HALF + KERB_W * 0.6), offB: s * (ROAD_HALF + KERB_W + GRAVEL_W), y: 0.1, vLen: 25 * U, mat: gravelMat, mask: (i) => track.gravel[i] === s });
+}
 
-// ---- スタートライン・ゲート ----
-(function startGate() {
-  const p = track.pts[0], a = track.tangents[0];
-  const line = new THREE.Mesh(new THREE.PlaneGeometry(16, ROAD_HALF * 2), new THREE.MeshLambertMaterial({ map: checkerTex }));
-  checkerTex.repeat.set(1, 6);
-  line.rotation.set(-Math.PI / 2, 0, a); // PlaneGeometry は XY 平面
-  line.rotation.order = 'YXZ';
-  line.rotation.set(-Math.PI / 2, -a, 0, 'YXZ');
-  line.position.set(p[0], 0.9, p[1]);
-  line.receiveShadow = true;
-  scene.add(line);
-
-  const gate = new THREE.Group();
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x333a44, roughness: 0.6 });
+// ---- ガードレール ----
+(function guardRails() {
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xc4c9ce, metalness: 0.7, roughness: 0.35, side: THREE.DoubleSide });
+  const postGeo = new THREE.BoxGeometry(1.2, 7, 1.2); postGeo.translate(0, 3.5, 0);
+  const posts = [];
   for (const s of [-1, 1]) {
-    const post = new THREE.Mesh(new THREE.BoxGeometry(6, 70, 6), postMat);
-    post.position.set(0, 35, s * (ROAD_HALF + 20));
-    post.castShadow = true;
-    const off = s * (ROAD_HALF + 20);
-    obstacles.push({ type: 'circle', x: p[0] - Math.sin(a) * off, y: p[1] + Math.cos(a) * off, r: 5 });
-    gate.add(post);
+    const mask = (i) => track.rail[s][i];
+    for (const [y0, y1] of [[4, 5.5], [6, 7.5]]) {
+      const m = makeStrip({ offA: s * RAIL_OFF, offB: s * RAIL_OFF, y: y0, yB: y1, vLen: 10 * U, mat: railMat, mask });
+      m.castShadow = true;
+    }
+    for (let i = 0; i < track.N; i += 3) if (mask(i)) {
+      const p = track.pts[i], a = track.tangents[i];
+      posts.push([p[0] - Math.sin(a) * (RAIL_OFF + 0.6) * s, p[1] + Math.cos(a) * (RAIL_OFF + 0.6) * s, a]);
+    }
   }
-  const bannerTex = canvasTexture(512, 64, (g, w, h) => {
-    g.fillStyle = '#c0392b'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#ffd23f'; g.font = 'bold italic 44px system-ui, sans-serif';
+  const inst = new THREE.InstancedMesh(postGeo, new THREE.MeshStandardMaterial({ color: 0x8a8f94, roughness: 0.6 }), posts.length);
+  const m = new THREE.Matrix4();
+  posts.forEach(([x, y, a], i) => { m.makeRotationY(-a); m.setPosition(x, 0, y); inst.setMatrixAt(i, m); });
+  inst.castShadow = true;
+  scene.add(inst);
+})();
+
+// ---- スタート地点（ライン・グリッド・ゲート・観客席）----
+(function startArea() {
+  const p = track.pts[0], a = track.tangents[0];
+  const fx = Math.cos(a), fy = Math.sin(a), rx = -fy, ry = fx;
+  const flat = (w, l, mat, x, y, ang, h = 0.35) => { // w：進行方向の長さ、l：横方向の長さ
+    const geo = new THREE.PlaneGeometry(w, l);
+    geo.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(geo, mat);
+    m.rotation.y = -ang;
+    m.position.set(x, h, y); m.receiveShadow = true;
+    scene.add(m);
+  };
+  checkerTex.repeat.set(1, 15);
+  flat(1.2 * U, ROAD_HALF * 2, new THREE.MeshLambertMaterial(polyMat({ map: checkerTex })), p[0], p[1], a);
+  // グリッドの白線
+  const white = new THREE.MeshLambertMaterial(polyMat({ color: 0xeeeeee }));
+  for (const { back, lat } of GRID) {
+    const q = track.pts[(track.N - back + 3) % track.N];
+    const cx = q[0] + rx * lat, cy = q[1] + ry * lat;
+    flat(0.25 * U, 2.4 * U, white, cx, cy, a);
+    flat(1.2 * U, 0.2 * U, white, cx - fx * 0.6 * U + rx * 1.1 * U, cy - fy * 0.6 * U + ry * 1.1 * U, a);
+    flat(1.2 * U, 0.2 * U, white, cx - fx * 0.6 * U - rx * 1.1 * U, cy - fy * 0.6 * U - ry * 1.1 * U, a);
+  }
+
+  // ゲート（スタートライン上の門型）
+  const gate = new THREE.Group();
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x2c333d, roughness: 0.5, metalness: 0.4 });
+  const span = ROAD_HALF + 4 * U;
+  for (const s of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.8 * U, 8 * U, 0.8 * U), postMat);
+    post.position.set(0, 4 * U, s * span);
+    post.castShadow = true;
+    gate.add(post);
+    obstacles.push({ type: 'circle', x: p[0] + rx * span * s, y: p[1] + ry * span * s, r: 0.5 * U });
+  }
+  const bannerTex = canvasTexture(1024, 96, (g, w, h) => {
+    g.fillStyle = '#1b1f27'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#c8202a'; g.fillRect(0, h - 10, w, 10);
+    g.fillStyle = '#ffffff'; g.font = 'bold italic 60px system-ui, sans-serif';
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('TURBO CIRCUIT', w / 2, h / 2 + 2);
+    g.fillText('TURBO CIRCUIT', w / 2, h / 2 - 2);
   }, false);
-  const banner = new THREE.Mesh(new THREE.BoxGeometry(4, 16, ROAD_HALF * 2 + 46),
-    [postMat, postMat, postMat, postMat, new THREE.MeshBasicMaterial({ map: bannerTex }), new THREE.MeshBasicMaterial({ map: bannerTex })]);
-  // BoxGeometry の ±X 面にバナーを貼る。テキストの向きを合わせるため面を回転
-  banner.rotation.y = Math.PI / 2;
-  const bannerHolder = new THREE.Group();
-  bannerHolder.add(banner);
-  bannerHolder.rotation.y = -Math.PI / 2;
-  bannerHolder.position.y = 70;
-  banner.castShadow = true;
-  gate.add(bannerHolder);
+  const bMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.6 });
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5 * U, 1.6 * U, span * 2 + 0.8 * U), postMat);
+  beam.position.y = 7.4 * U;
+  beam.castShadow = true;
+  gate.add(beam);
+  for (const s of [-1, 1]) { // 前後の面にバナーを貼る
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(span * 2 + 0.8 * U, 1.6 * U), bMat);
+    face.position.set(s * 0.26 * U, 7.4 * U, 0);
+    face.rotation.y = s * Math.PI / 2;
+    gate.add(face);
+  }
   gate.position.set(p[0], 0, p[1]);
   gate.rotation.y = -a;
   scene.add(gate);
 
-  // 観客席
-  const standMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.8 });
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x2a6fdb, roughness: 0.7 });
+  // 観客席（ガードレールの外側）＋観客
   const stand = new THREE.Group();
-  for (let i = 0; i < 5; i++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(360, 10 + i * 10, 18), i % 2 ? seatMat : standMat);
-    step.position.set(0, (10 + i * 10) / 2, i * 18);
+  const concrete = new THREE.MeshStandardMaterial({ color: 0xa7adb3, roughness: 0.9 });
+  const len = 90 * U, rows = 8, rowD = 1.2 * U, rowH = 0.6 * U;
+  for (let i = 0; i < rows; i++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(len, rowH * (i + 1), rowD), concrete);
+    step.position.set(0, rowH * (i + 1) / 2, i * rowD);
     step.castShadow = step.receiveShadow = true;
     stand.add(step);
   }
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(380, 4, 110), standMat);
-  roof.position.set(0, 90, 40);
+  const roofH = rowH * rows + 5 * U;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(len + 2 * U, 0.4 * U, rows * rowD + 3 * U), new THREE.MeshStandardMaterial({ color: 0xe6e9ec, roughness: 0.5, metalness: 0.3 }));
+  roof.position.set(0, roofH, rows * rowD / 2);
   roof.castShadow = true;
   stand.add(roof);
-  // コースの左側（進行方向に対して）に配置
-  const side = -(ROAD_HALF + 45);
-  stand.position.set(p[0] - Math.sin(a) * side - Math.cos(a) * 60, 0, p[1] + Math.cos(a) * side - Math.sin(a) * 60);
+  for (let k = -4; k <= 4; k++) {
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.4 * U, roofH, 0.4 * U), postMat);
+    col.position.set(k * len / 8.5, roofH / 2, rows * rowD + 0.5 * U);
+    col.castShadow = true;
+    stand.add(col);
+  }
+  const people = [];
+  for (let i = 0; i < rows; i++) for (let x = -len / 2 + 0.5 * U; x < len / 2; x += 0.6 * U) if (Math.random() < 0.7) people.push([x + (Math.random() - 0.5) * 2, rowH * (i + 1), i * rowD - 0.1 * U]);
+  const personGeo = new THREE.BoxGeometry(0.45 * U, 0.8 * U, 0.35 * U); personGeo.translate(0, 0.4 * U, 0);
+  const crowd = new THREE.InstancedMesh(personGeo, new THREE.MeshLambertMaterial(), people.length);
+  const mtx = new THREE.Matrix4(), col = new THREE.Color();
+  const shirt = [0xd7263d, 0x1e5bd8, 0xffffff, 0xf2c14e, 0x2a2a2a, 0x1f9e57, 0xf29e1d, 0x8fb8de];
+  people.forEach(([x, y, z], i) => {
+    mtx.makeTranslation(x, y, z); crowd.setMatrixAt(i, mtx);
+    crowd.setColorAt(i, col.setHex(shirt[(Math.random() * shirt.length) | 0]));
+  });
+  stand.add(crowd);
+  // 進行方向の左側に配置。段はコースから離れる向きに上がる（ローカル +Z ＝ ワールドの左）
+  const side = -(RAIL_OFF + 3 * U);
+  stand.position.set(p[0] + rx * side - fx * 10 * U, 0, p[1] + ry * side - fy * 10 * U);
   stand.rotation.y = -a + Math.PI;
   scene.add(stand);
-  game.standPos = { x: stand.position.x, y: stand.position.z };
-  // 当たり判定（段の奥行き 0〜81 を、コースから離れる向きに）
-  const mid = 36;
-  obstacles.push({
-    type: 'box', angle: a, hw: 182, hh: 46,
-    x: stand.position.x + Math.sin(a) * mid, y: stand.position.z - Math.cos(a) * mid,
-  });
+  const mid = rows * rowD / 2;
+  const sx = stand.position.x - rx * mid, sy = stand.position.z - ry * mid;
+  obstacles.push({ type: 'box', angle: a, hw: len / 2, hh: mid + 0.6 * U, x: sx, y: sy });
+  game.standPos = { x: sx, y: sy, r: len / 2 + 15 * U };
+})();
+
+// ---- 看板 ----
+(function billboards() {
+  const brands = [['APEX TYRES', '#ffd23f', '#111'], ['VELOCITY OIL', '#fff', '#c8202a'], ['NOVA MOTORS', '#fff', '#1e5bd8'], ['GRIP+', '#111', '#f29e1d'], ['ZENITH FUEL', '#fff', '#1f9e57']];
+  const mats = brands.map(([t, fg, bg]) => new THREE.MeshStandardMaterial({
+    roughness: 0.6,
+    map: canvasTexture(512, 128, (g, w, h) => {
+      g.fillStyle = bg; g.fillRect(0, 0, w, h);
+      g.fillStyle = fg; g.font = 'bold italic 72px system-ui, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, w / 2, h / 2 + 4);
+    }, false),
+  }));
+  const back = new THREE.MeshStandardMaterial({ color: 0x555b62, roughness: 0.8 });
+  let n = 0;
+  for (let i = 150; i < track.N; i += 260) {
+    for (const s of [-1, 1]) {
+      if (!track.rail[s][i] || Math.abs(track.curv[i]) > 1 / (200 * U)) continue;
+      const p = track.pts[i], a = track.tangents[i];
+      const off = (RAIL_OFF + 2.5 * U) * s;
+      const x = p[0] - Math.sin(a) * off, y = p[1] + Math.cos(a) * off;
+      if (game.standPos && Math.hypot(x - game.standPos.x, y - game.standPos.y) < game.standPos.r) continue;
+      const m = mats[n++ % mats.length];
+      const board = new THREE.Mesh(new THREE.BoxGeometry(12 * U, 3 * U, 0.3 * U), [back, back, back, back, m, back]);
+      board.position.set(x, 2.5 * U, y);
+      // BoxGeometry の +Z 面（看板の表）をコースの中心に向ける
+      board.rotation.y = -a + (s > 0 ? Math.PI : 0);
+      board.castShadow = true;
+      scene.add(board);
+      for (const k of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.2 * U, 1 * U, 0.2 * U), back);
+        leg.position.set(k * 5 * U, -2 * U, 0);
+        board.add(leg);
+      }
+    }
+  }
 })();
 
 // ---- 木と山 ----
 (function scenery() {
-  const { pts, N } = track;
-  const clearance = (x, y) => {
-    let best = Infinity;
-    for (let i = 0; i < N; i += 2) best = Math.min(best, (pts[i][0] - x) ** 2 + (pts[i][1] - y) ** 2);
-    return Math.sqrt(best);
-  };
   const spots = [];
   const { minX, minY, maxX, maxY } = track.bounds;
   let tries = 0;
-  while (spots.length < 420 && tries++ < 6000) {
-    const x = minX - 900 + Math.random() * (maxX - minX + 1800);
-    const y = minY - 900 + Math.random() * (maxY - minY + 1800);
-    if (clearance(x, y) < ROAD_HALF + 70) continue;
-    if (game.standPos && Math.hypot(x - game.standPos.x, y - game.standPos.y) < 280) continue;
-    spots.push([x, y, 0.7 + Math.random() * 0.8]);
+  const minClear = RAIL_OFF + 8 * U;
+  while (spots.length < 1400 && tries++ < 30000) {
+    const x = minX - 250 * U + Math.random() * (maxX - minX + 500 * U);
+    const y = minY - 250 * U + Math.random() * (maxY - minY + 500 * U);
+    if (track.clearance(x, y, null, 0).other < minClear) continue;
+    if (game.standPos && Math.hypot(x - game.standPos.x, y - game.standPos.y) < game.standPos.r) continue;
+    spots.push([x, y, 0.7 + Math.random() * 0.7]);
   }
-  const trunkGeo = new THREE.CylinderGeometry(3, 4.5, 20, 6); trunkGeo.translate(0, 10, 0);
-  const leafGeo = new THREE.ConeGeometry(20, 56, 7); leafGeo.translate(0, 46, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: 0x6b4a2b }), spots.length);
-  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshLambertMaterial({ color: 0x2f6b34 }), spots.length);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
+  const trunkGeo = new THREE.CylinderGeometry(0.18 * U, 0.3 * U, 3 * U, 6); trunkGeo.translate(0, 1.5 * U, 0);
+  const coneGeo = new THREE.ConeGeometry(2.4 * U, 8 * U, 8); coneGeo.translate(0, 6.5 * U, 0);
+  const ballGeo = new THREE.IcosahedronGeometry(3.2 * U, 1); ballGeo.translate(0, 5.5 * U, 0);
+  const half = Math.floor(spots.length / 2);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: 0x5a3f28 }), spots.length);
+  const conifers = new THREE.InstancedMesh(coneGeo, new THREE.MeshLambertMaterial({ flatShading: true }), half);
+  const broad = new THREE.InstancedMesh(ballGeo, new THREE.MeshLambertMaterial({ flatShading: true }), spots.length - half);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   const col = new THREE.Color();
   spots.forEach(([x, y, k], i) => {
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6);
-    s.set(k, k, k); v.set(x, 0, y);
+    q.setFromAxisAngle(up, Math.random() * 6);
+    s.set(k, k * (0.85 + Math.random() * 0.4), k); v.set(x, 0, y);
     m.compose(v, q, s);
     trunks.setMatrixAt(i, m);
-    leaves.setMatrixAt(i, m);
-    leaves.setColorAt(i, col.setHSL(0.3 + Math.random() * 0.06, 0.45, 0.25 + Math.random() * 0.1));
+    if (i < half) { conifers.setMatrixAt(i, m); conifers.setColorAt(i, col.setHSL(0.3 + Math.random() * 0.05, 0.4, 0.2 + Math.random() * 0.07)); }
+    else { broad.setMatrixAt(i - half, m); broad.setColorAt(i - half, col.setHSL(0.22 + Math.random() * 0.08, 0.45, 0.27 + Math.random() * 0.08)); }
+    obstacles.push({ type: 'circle', x, y, r: 0.35 * U * k });
   });
-  trunks.castShadow = leaves.castShadow = true;
-  for (const [x, y, k] of spots) obstacles.push({ type: 'circle', x, y, r: 6 * k });
-  scene.add(trunks, leaves);
+  trunks.castShadow = conifers.castShadow = broad.castShadow = true;
+  scene.add(trunks, conifers, broad);
 
-  const mountMat = new THREE.MeshLambertMaterial({ color: 0x6f8f72, flatShading: true });
-  const snowMat = new THREE.MeshLambertMaterial({ color: 0xf2f5f7, flatShading: true });
-  for (let i = 0; i < 18; i++) {
-    const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.2;
-    const r = 3300 + Math.random() * 600;
-    const h = 500 + Math.random() * 700, rad = 600 + Math.random() * 400;
-    const mt = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mountMat);
-    mt.position.set(center.x + Math.cos(ang) * r, h / 2, center.y + Math.sin(ang) * r);
-    mt.rotation.y = Math.random() * 3;
+  // 遠くの山
+  const R = Math.max(maxX - minX, maxY - minY) / 2 + 900 * U;
+  const mountMat = new THREE.MeshLambertMaterial({ color: 0x5f7a66, flatShading: true });
+  for (let i = 0; i < 26; i++) {
+    const ang = (i / 26) * Math.PI * 2 + Math.random() * 0.15;
+    const r = R + Math.random() * 400 * U;
+    const h = 150 * U + Math.random() * 250 * U, rad = 300 * U + Math.random() * 250 * U;
+    const geo = new THREE.ConeGeometry(rad, h, 9, 3);
+    const pos = geo.attributes.position;
+    for (let k = 0; k < pos.count; k++) if (pos.getY(k) < h / 2 - 1) pos.setXYZ(k, pos.getX(k) * (0.85 + Math.random() * 0.3), pos.getY(k), pos.getZ(k) * (0.85 + Math.random() * 0.3));
+    geo.computeVertexNormals();
+    const mt = new THREE.Mesh(geo, mountMat);
+    mt.position.set(center.x + Math.cos(ang) * r, h / 2 - 5 * U, center.y + Math.sin(ang) * r);
     scene.add(mt);
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.25, h * 0.25, 7), snowMat);
-    cap.position.set(0, h * 0.375 + 1, 0);
-    mt.add(cap);
   }
 })();
 
-// ---- 車のモデル ----
-const wheelGeo = new THREE.CylinderGeometry(6, 6, 5, 14);
+// ---- 車のモデル（実寸：全長 4.5m・全幅 1.85m・全高 1.3m）----
+const wheelGeo = new THREE.CylinderGeometry(CAR.wheelR, CAR.wheelR, 0.24 * U, 20);
 wheelGeo.rotateX(Math.PI / 2);
-const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
-const rimMat = new THREE.MeshStandardMaterial({ color: 0xbfc5cc, metalness: 0.6, roughness: 0.3 });
-const rimGeo = new THREE.CylinderGeometry(3, 3, 5.4, 8); rimGeo.rotateX(Math.PI / 2);
-const glassMat = new THREE.MeshStandardMaterial({ color: 0x1b2433, roughness: 0.15, metalness: 0.5 });
-const lightMat = new THREE.MeshBasicMaterial({ color: 0xfff6d0 });
-const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+const tyreMat = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.95 });
+const rimMat = new THREE.MeshStandardMaterial({ color: 0xc8cdd2, metalness: 0.9, roughness: 0.25 });
+const rimGeo = new THREE.CylinderGeometry(CAR.wheelR * 0.68, CAR.wheelR * 0.68, 0.25 * U, 10); rimGeo.rotateX(Math.PI / 2);
+const spokeGeo = new THREE.BoxGeometry(CAR.wheelR * 1.25, 0.05 * U, 0.27 * U);
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0d1218, roughness: 0.05, metalness: 0.2, clearcoat: 1, envMapIntensity: 1.5 });
+const blackMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.7 });
+const lightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4d6, emissiveIntensity: 0.6, roughness: 0.2 });
+const tailMat = new THREE.MeshStandardMaterial({ color: 0x660000, emissive: 0xff1a1a, emissiveIntensity: 0.5, roughness: 0.3 });
+const brakeLitMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 1.4 });
+
+// 横から見た形（x：前後、y：高さ。単位 m）を押し出して車体を作る
+function extrude(profile, width, bevel) {
+  const s = new THREE.Shape();
+  profile.forEach(([x, y], i) => (i ? s.lineTo(x * U, y * U) : s.moveTo(x * U, y * U)));
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: width - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.8, bevelSegments: 3, curveSegments: 4,
+  });
+  geo.translate(0, 0, -(width - bevel * 2) / 2);
+  return geo;
+}
+const bodyGeo = extrude([[-2.25, 0.28], [2.2, 0.28], [2.28, 0.5], [2.2, 0.68], [1.2, 0.84], [0.55, 0.88], [-0.4, 0.9], [-1.6, 0.92], [-2.2, 0.88], [-2.3, 0.6]], CAR.width - 0.1 * U, 0.12 * U);
+const cabinGeo = extrude([[0.62, 0.86], [-0.15, 1.28], [-1.05, 1.26], [-1.75, 0.9]], CAR.width - 0.42 * U, 0.12 * U);
+
+// 車の下の接地影（ぼかした楕円）
+const contactTex = canvasTexture(128, 64, (g, w, h) => {
+  const grad = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
+  grad.addColorStop(0, 'rgba(0,0,0,.9)'); grad.addColorStop(0.6, 'rgba(0,0,0,.5)'); grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.save(); g.scale(1, h / w * 1.0); g.fillStyle = grad; g.fillRect(0, 0, w, w); g.restore();
+}, false);
 
 function makeCarMesh(color) {
   const root = new THREE.Group();     // 位置・向き
   const body = new THREE.Group();     // 傾き（ロール・ピッチ）
   root.add(body);
-  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.3 });
-  const add = (geo, mat, x, y, z, parent = body) => {
+  const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.4, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.7 });
+  const add = (geo, mat, x, y, z) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z); m.castShadow = true;
-    parent.add(m);
+    body.add(m);
     return m;
   };
-  add(new THREE.BoxGeometry(44, 8, 22), paint, 0, 9, 0);           // 車体下部
-  add(new THREE.BoxGeometry(16, 3, 20), paint, 13, 13.5, 0);       // ボンネット
-  add(new THREE.BoxGeometry(20, 8, 18), glassMat, -3, 17, 0);      // キャビン（ガラス）
-  add(new THREE.BoxGeometry(14, 1.5, 17), paint, -4, 21.5, 0);     // ルーフ
-  add(new THREE.BoxGeometry(4, 1.5, 24), paint, -21, 19, 0);       // リアウイング
-  add(new THREE.BoxGeometry(2, 6, 2), paint, -21, 15, -8);
-  add(new THREE.BoxGeometry(2, 6, 2), paint, -21, 15, 8);
-  add(new THREE.BoxGeometry(1, 3, 5), lightMat, 22.2, 10, -7);
-  add(new THREE.BoxGeometry(1, 3, 5), lightMat, 22.2, 10, 7);
-  add(new THREE.BoxGeometry(1, 3, 6), tailMat, -22.2, 10, -7);
-  add(new THREE.BoxGeometry(1, 3, 6), tailMat, -22.2, 10, 7);
-  add(new THREE.BoxGeometry(45, 1.2, 4), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }), 0, 13.2, 0); // ストライプ
+  add(bodyGeo, paint, 0, 0, 0);
+  add(cabinGeo, glassMat, 0, 0, 0);
+  add(new THREE.BoxGeometry(0.85 * U, 0.04 * U, CAR.width - 0.6 * U), paint, -0.6 * U, 1.29 * U, 0); // ルーフ
+  add(new THREE.BoxGeometry(0.15 * U, 0.22 * U, CAR.width - 0.4 * U), blackMat, 2.33 * U, 0.38 * U, 0); // フロント下部
+  add(new THREE.BoxGeometry(0.15 * U, 0.2 * U, CAR.width - 0.4 * U), blackMat, -2.37 * U, 0.36 * U, 0); // ディフューザー
+  for (const z of [-1, 1]) {
+    add(new THREE.BoxGeometry(0.12 * U, 0.12 * U, 0.42 * U), lightMat, 2.3 * U, 0.62 * U, z * 0.62 * U);
+    add(new THREE.BoxGeometry(0.1 * U, 0.12 * U, 0.5 * U), tailMat, -2.4 * U, 0.72 * U, z * 0.6 * U);
+    add(new THREE.BoxGeometry(0.25 * U, 0.08 * U, 0.06 * U), paint, 0.55 * U, 0.95 * U, z * (CAR.width / 2 + 0.05 * U)); // ミラー
+  }
+  const brakeLights = [-1, 1].map((z) => {
+    const m = add(new THREE.BoxGeometry(0.11 * U, 0.12 * U, 0.5 * U), brakeLitMat, -2.41 * U, 0.72 * U, z * 0.6 * U);
+    m.visible = false; m.castShadow = false;
+    return m;
+  });
+  add(new THREE.BoxGeometry(0.3 * U, 0.04 * U, CAR.width - 0.3 * U), paint, -2.05 * U, 0.98 * U, 0); // リアスポイラー
 
   const wheels = [], steerPivots = [];
-  for (const [x, z, front] of [[13, -11, true], [13, 11, true], [-13, -11, false], [-13, 11, false]]) {
+  const wx = CAR.wheelbase / 2, wz = CAR.track / 2;
+  for (const [x, z, front] of [[wx, -wz, true], [wx, wz, true], [-wx, -wz, false], [-wx, wz, false]]) {
     const pivot = new THREE.Group();
-    pivot.position.set(x, 6, z);
+    pivot.position.set(x, CAR.wheelR, z);
     root.add(pivot);
-    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    const w = new THREE.Mesh(wheelGeo, tyreMat);
     w.castShadow = true;
     w.add(new THREE.Mesh(rimGeo, rimMat));
+    for (let k = 0; k < 5; k++) { // スポーク（回転が見えるように）
+      const sp = new THREE.Mesh(spokeGeo, blackMat);
+      sp.rotation.z = (k / 5) * Math.PI;
+      w.add(sp);
+    }
     pivot.add(w);
     wheels.push(w);
     if (front) steerPivots.push(pivot);
   }
+  // 車の下の接地影
+  const contact = new THREE.Mesh(new THREE.PlaneGeometry(CAR.length * 1.25, CAR.width * 1.5),
+    new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, opacity: 0.6, depthWrite: false }));
+  contact.rotation.x = -Math.PI / 2; contact.position.y = 0.4;
+  root.add(contact);
   scene.add(root);
-  return { root, body, wheels, steerPivots, spin: 0, roll: 0, pitch: 0, lastVf: 0 };
+  return { root, body, wheels, steerPivots, brakeLights, spin: 0, roll: 0, pitch: 0, lastVf: 0, acc: 0 };
 }
 
 const carMeshes = new Map();
 function syncCarMeshes() {
-  for (const car of game.cars) {
-    if (!carMeshes.has(car.id)) carMeshes.set(car.id, makeCarMesh(car.color));
-  }
+  for (const car of game.cars) if (!carMeshes.has(car.id)) carMeshes.set(car.id, makeCarMesh(car.color));
 }
 
 function updateCarMesh(car, dt) {
   const m = carMeshes.get(car.id);
-  m.root.position.set(car.x, 0, car.y);
-  m.root.rotation.y = -car.angle;
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
   const vf = car.vx * fx + car.vy * fy;
-  const vr = car.vx * -fy + car.vy * fx;
-  const k = 1 - Math.exp(-8 * dt);
+  const k = 1 - Math.exp(-6 * dt);
   const accel = dt > 0 ? (vf - m.lastVf) / dt : 0;
   m.lastVf = vf;
-  m.roll += (Math.max(-0.12, Math.min(0.12, -vr * 0.0009 - (car.input.steer || ((car.input.right ? 1 : 0) - (car.input.left ? 1 : 0))) * Math.abs(vf) * 0.00012)) - m.roll) * k;
-  m.pitch += (Math.max(-0.05, Math.min(0.05, accel * 0.00012)) - m.pitch) * k;
+  m.acc += (accel - m.acc) * k;
+  // 横 G でロール、前後 G でピッチ
+  const latG = car.yaw * vf / G;
+  m.roll += (Math.max(-0.06, Math.min(0.06, latG * 0.035)) - m.roll) * k;
+  m.pitch += (Math.max(-0.035, Math.min(0.035, m.acc / G * 0.025)) - m.pitch) * k;
+  const rough = SURFACES[car.surface].rough * Math.min(1, Math.abs(vf) / (15 * U));
+  m.root.position.set(car.x, 0, car.y);
+  m.root.rotation.y = -car.angle;
   m.body.rotation.set(m.roll, 0, m.pitch);
-  m.spin -= vf * dt / 6;
+  m.body.position.y = rough ? (Math.random() - 0.5) * 0.25 * rough : 0;
+  m.spin -= vf * dt / CAR.wheelR;
   for (const w of m.wheels) w.rotation.z = m.spin;
-  let steer = car.input.steer;
-  if (!steer) steer = (car.input.right ? 1 : 0) - (car.input.left ? 1 : 0);
-  for (const p of m.steerPivots) p.rotation.y += (-steer * 0.45 - p.rotation.y) * k;
+  for (const p of m.steerPivots) p.rotation.y = -car.steer * steerLimit(vf) * 1.2;
+  for (const b of m.brakeLights) b.visible = car.input.down && vf > 1;
 }
 
 // ---- ブレーキ痕（リングバッファ）----
-const SKID_MAX = 4000;
+const SKID_MAX = 6000;
 const skidGeo = new THREE.BufferGeometry();
 const skidPos = new Float32Array(SKID_MAX * 18);
 skidGeo.setAttribute('position', new THREE.BufferAttribute(skidPos, 3));
 skidGeo.setDrawRange(0, 0);
 const skidMesh = new THREE.Mesh(skidGeo, new THREE.MeshBasicMaterial({
-  color: 0x111111, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide,
+  color: 0x0a0a0a, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 }));
 skidMesh.frustumCulled = false;
 scene.add(skidMesh);
@@ -790,14 +1228,14 @@ let skidHead = 0, skidCount = 0;
 function pushSkidQuad(a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const len = Math.hypot(dx, dy);
-  if (len < 0.01 || len > 40) return;
-  const nx = (-dy / len) * 2, ny = (dx / len) * 2;
-  const y = 1.0;
-  const v = [
+  if (len < 0.01 || len > 5 * U) return;
+  const hw = 0.11 * U;
+  const nx = (-dy / len) * hw, ny = (dx / len) * hw;
+  const y = 0.5;
+  skidPos.set([
     a[0] + nx, y, a[1] + ny, b[0] + nx, y, b[1] + ny, a[0] - nx, y, a[1] - ny,
     a[0] - nx, y, a[1] - ny, b[0] + nx, y, b[1] + ny, b[0] - nx, y, b[1] - ny,
-  ];
-  skidPos.set(v, skidHead * 18);
+  ], skidHead * 18);
   skidHead = (skidHead + 1) % SKID_MAX;
   skidCount = Math.min(SKID_MAX, skidCount + 1);
   skidGeo.setDrawRange(0, skidCount * 6);
@@ -820,24 +1258,28 @@ canvas.addEventListener('dblclick', () => { game.camMode = (game.camMode + 1) % 
 function updateCamera(dt) {
   const p = game.player;
   const spd = p.speed;
+  const pm = carMeshes.get(p.id);
+  if (pm) pm.root.visible = true;
   if (game.state === 'title') {
-    game.titleT += dt * 0.15;
-    const r = 230;
-    camPos.set(p.x + Math.cos(game.titleT) * r, 150, p.y + Math.sin(game.titleT) * r);
-    camera.position.copy(camPos);
-    camera.lookAt(p.x, 10, p.y);
-    camera.fov = 60; camera.updateProjectionMatrix();
+    game.titleT += dt * 0.12;
+    const r = 22 * U;
+    camera.position.set(p.x + Math.cos(game.titleT) * r, 7 * U, p.y + Math.sin(game.titleT) * r);
+    camera.lookAt(p.x, 0.8 * U, p.y);
+    camera.fov = 50; camera.updateProjectionMatrix();
     return;
   }
-  game.camAngle += angleDiff(p.angle, game.camAngle) * (1 - Math.exp(-4 * dt));
+  // 車の向きと進行方向の中間を向く（ドリフト中に車の横が見える）
+  const velA = spd > 3 * U ? Math.atan2(p.vy, p.vx) : p.angle;
+  const aimA = p.angle + angleDiff(velA, p.angle) * 0.5;
+  game.camAngle += angleDiff(aimA, game.camAngle) * (1 - Math.exp(-5 * dt));
   const ca = game.camAngle, fx = Math.cos(ca), fy = Math.sin(ca);
   const mode = CAM_MODES[game.camMode];
-  let dist, height, ahead, lookH, snap = 1 - Math.exp(-10 * dt);
-  if (mode === 'chase') { dist = 95 + spd * 0.05; height = 42; ahead = 60; lookH = 12; }
-  else if (mode === 'far') { dist = 190 + spd * 0.08; height = 95; ahead = 80; lookH = 0; }
-  else if (mode === 'hood') { dist = -2; height = 19; ahead = 120; lookH = 14; snap = 1; }
+  let dist, height, ahead, lookH, snap = 1 - Math.exp(-12 * dt);
+  if (mode === 'chase') { dist = 6.2 * U + spd * 0.004; height = 2.1 * U; ahead = 6 * U; lookH = 1.0 * U; }
+  else if (mode === 'far') { dist = 13 * U + spd * 0.008; height = 5 * U; ahead = 8 * U; lookH = 0.5 * U; }
+  else if (mode === 'hood') { dist = -0.6 * U; height = 1.15 * U; ahead = 30 * U; lookH = 0.9 * U; snap = 1; }
   else { // top
-    camPos.set(p.x + p.vx * 0.3, 700, p.y + p.vy * 0.3 + 1);
+    camPos.set(p.x + p.vx * 0.25, 70 * U, p.y + p.vy * 0.25 + 1);
     camera.position.lerp(camPos, snap);
     camera.lookAt(camera.position.x, 0, camera.position.z - 1);
     camera.fov = 50; camera.updateProjectionMatrix();
@@ -848,11 +1290,12 @@ function updateCamera(dt) {
   camLook.set(p.x + ex * ahead, lookH, p.y + ey * ahead);
   camera.position.lerp(camPos, snap);
   camera.lookAt(camLook);
-  const fov = 62 + Math.min(1, spd / PHYS.maxSpeed) * 14;
+  // 縁石やグラベルの上では少し揺らす
+  const rough = SURFACES[p.surface].rough * Math.min(1, spd / (20 * U));
+  if (rough) camera.position.y += (Math.random() - 0.5) * 0.3 * rough;
+  const fov = 58 + Math.min(1, spd / (70 * U)) * 12;
   camera.fov += (fov - camera.fov) * (1 - Math.exp(-3 * dt));
   camera.updateProjectionMatrix();
-  // 運転席視点では自車を隠す
-  const pm = carMeshes.get(p.id);
   if (pm) pm.root.visible = mode !== 'hood';
 }
 
@@ -872,8 +1315,8 @@ function drawMinimap() {
   ctx.save();
   ctx.translate(ox - minX * sc, oy - minY * sc);
   ctx.scale(sc, sc);
-  ctx.lineWidth = 6 / sc;
-  ctx.strokeStyle = '#ccc';
+  ctx.lineWidth = 5 / sc;
+  ctx.strokeStyle = '#ddd';
   ctx.lineJoin = 'round';
   ctx.stroke(trackPath);
   for (const c of game.cars) {
@@ -883,6 +1326,39 @@ function drawMinimap() {
     ctx.fill();
     if (c.isPlayer) { ctx.lineWidth = 2 / sc; ctx.strokeStyle = '#fff'; ctx.stroke(); }
   }
+  ctx.restore();
+}
+
+function drawTacho(cx, cy, r, p) {
+  // タコメーター（回転数・速度・ギア）
+  const maxRpm = 8500;
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,.5)';
+  ctx.beginPath(); ctx.arc(cx, cy, r + 10, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(255,255,255,.25)';
+  ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
+  ctx.strokeStyle = '#e63946';
+  ctx.beginPath(); ctx.arc(cx, cy, r, a0 + (a1 - a0) * 7000 / maxRpm, a1); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.font = '10px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let k = 0; k <= 8; k++) {
+    const ang = a0 + (a1 - a0) * (k * 1000) / maxRpm;
+    ctx.fillText(k, cx + Math.cos(ang) * (r - 14), cy + Math.sin(ang) * (r - 14));
+  }
+  const na = a0 + (a1 - a0) * Math.min(1, p.rpm / maxRpm);
+  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(na) * (r - 4), cy + Math.sin(na) * (r - 4)); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold italic 30px system-ui, sans-serif';
+  ctx.fillText(Math.round(p.speed * 0.36), cx, cy + r * 0.45);
+  ctx.font = 'bold 10px system-ui, sans-serif';
+  ctx.fillText('km/h', cx, cy + r * 0.78);
+  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillText(p.gear === 0 ? 'R' : String(p.gear), cx, cy - r * 0.32);
   ctx.restore();
 }
 
@@ -905,18 +1381,12 @@ function drawHUD() {
   ctx.fillText(`LAP  ${fmt(cur)}`, 24, 86);
   ctx.fillText(`BEST ${fmt(bestLap)}`, 24, 106);
 
-  const kmh = Math.round(p.speed * 0.42);
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'bottom';
-  ctx.font = 'bold italic 48px system-ui, sans-serif';
   const isTouch = matchMedia('(pointer: coarse)').matches;
-  const by = isTouch ? H - 110 : H - 20;
-  ctx.fillText(kmh, W - 70, by);
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillText('km/h', W - 20, by - 8);
-  ctx.textAlign = 'left';
+  const r = 62;
+  drawTacho(W - r - 26, (isTouch ? H - 110 : H - 20) - r - 10, r, p);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   ctx.font = '13px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.fillStyle = 'rgba(255,255,255,.75)';
   if (!isTouch) ctx.fillText('C：カメラ切り替え', 16, H - 16);
 
   ctx.textAlign = 'center';
@@ -924,9 +1394,8 @@ function drawHUD() {
   if (p.offroad && game.state === 'race') {
     ctx.font = 'bold 20px system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
-    ctx.fillText('コースアウト！', W / 2, H * 0.25);
+    ctx.fillText(p.surface === 'gravel' ? 'グラベル！' : 'コースアウト！', W / 2, H * 0.22);
   }
-  // 最終ラップの表示
   if (p.lap === TOTAL_LAPS && p.lapStart != null && game.time - p.lapStart < 2.5 && !p.finished) {
     ctx.font = 'bold italic 56px system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
@@ -956,8 +1425,9 @@ function render(dt) {
   for (const c of game.cars) updateCarMesh(c, dt);
   updateCamera(dt);
   const p = game.player;
-  sun.position.set(p.x + 250, 600, p.y + 150);
   sun.target.position.set(p.x, 0, p.y);
+  sun.position.copy(sun.target.position).add(SUN_OFFSET);
+  sky.position.copy(camera.position);
   renderer.render(scene, camera);
 
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
