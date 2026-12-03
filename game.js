@@ -823,6 +823,7 @@ const allTextures = [];
 const shinyMats = []; // 映り込みの強さをモードで変える（PS2 は強め）
 
 let HUD_SCALE = 1;
+let UI_SCALE = 1;
 function resize() {
   const g = GFX_MODES[gfxName];
   W = innerWidth; H = innerHeight;
@@ -1794,7 +1795,10 @@ function drawHUD() {
 
   const isTouch = matchMedia('(pointer: coarse)').matches;
   const r = 62;
-  drawTacho(W - r - 26, (isTouch ? H - 110 : H - 20) - r - 10, r, p);
+  // タッチ操作のボタンと重ならないよう、ボタンの上に置く
+  const touchEl = document.getElementById('touch');
+  const bottom = isTouch && touchEl ? touchEl.getBoundingClientRect().top / UI_SCALE - 8 : H - 20;
+  drawTacho(W - r - 26, bottom - r - 10, r, p);
   ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   ctx.font = '13px "DotGothic16", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.75)';
@@ -1849,8 +1853,15 @@ function render(dt) {
   ctx.setTransform(HUD_SCALE, 0, 0, HUD_SCALE, 0, 0);
   ctx.clearRect(0, 0, W, H);
   drawSunAndFlare();
-  if (game.state !== 'title') drawMinimap();
-  drawHUD();
+  // 小さい画面（スマホ）では HUD 全体を縮小して描く。W, H を一時的に縮小後の座標系に置き換える
+  const ui = Math.max(0.55, Math.min(1, Math.min(W, H) / 520));
+  const realW = W, realH = H;
+  ctx.setTransform(HUD_SCALE * ui, 0, 0, HUD_SCALE * ui, 0, 0);
+  W = realW / ui; H = realH / ui; UI_SCALE = ui;
+  try {
+    if (game.state !== 'title') drawMinimap();
+    drawHUD();
+  } finally { W = realW; H = realH; }
 }
 
 // ===== メインループ（固定ステップ）=====

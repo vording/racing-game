@@ -2,14 +2,14 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Turbo Circuit</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
 <style>
   html, body { margin: 0; height: 100%; background: #8ec5ea; overflow: hidden; font-family: "DotGothic16", system-ui, sans-serif; color: #fff; }
-  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
   #hud { position: fixed; inset: 0; pointer-events: none; }
   #overlay {
     position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -22,11 +22,17 @@
     box-shadow: 4px 4px 0 #c0392b;
   }
   .hidden { display: none !important; }
-  #touch { position: fixed; bottom: 16px; left: 0; right: 0; display: none; justify-content: space-between; padding: 0 16px; pointer-events: none; }
-  #touch .grp { display: flex; gap: 12px; }
+  /* ボタンの大きさは画面幅に合わせる（5 個が横に並んでもはみ出さない）。ノッチやホームバーも避ける */
+  #touch {
+    --b: min(72px, calc((100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right) - 4 * 10px - 16px) / 5));
+    position: fixed; left: 0; right: 0; bottom: max(12px, env(safe-area-inset-bottom));
+    display: none; justify-content: space-between; pointer-events: none;
+    padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+  }
+  #touch .grp { display: flex; gap: 10px; }
   #touch div.btn {
-    width: 72px; height: 72px; border-radius: 50%; background: rgba(255,255,255,.18); border: 2px solid rgba(255,255,255,.4);
-    display: flex; align-items: center; justify-content: center; font-size: 28px; pointer-events: auto; user-select: none; -webkit-user-select: none;
+    width: var(--b); height: var(--b); box-sizing: border-box; border-radius: 50%; background: rgba(255,255,255,.18); border: 2px solid rgba(255,255,255,.4);
+    display: flex; align-items: center; justify-content: center; font-size: calc(var(--b) * 0.38); pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none;
   }
   #touch div.btn.on { background: rgba(255,210,63,.5); }
   @media (pointer: coarse) { #touch { display: flex; } }
