@@ -36,18 +36,25 @@
   }
   #touch div.btn.on { background: rgba(255,210,63,.5); }
   @media (pointer: coarse) { #touch { display: flex; } }
+  #bgm {
+    position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    font-family: inherit; font-size: 13px; padding: 4px 10px; border: 0; border-radius: 0;
+    background: rgba(0,0,0,.45); color: #fff; cursor: pointer; z-index: 2;
+  }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <canvas id="hud"></canvas>
 
+<button id="bgm">♪ BGM ON</button>
+
 <div id="overlay">
   <h1>TURBO CIRCUIT</h1>
   <p id="msg">3周で1位を目指せ！<br>
     ↑ / W：アクセル　↓ / S：ブレーキ・バック<br>
     ← → / A D：ハンドル　Space：ドリフト（サイドブレーキ）<br>
-    C：カメラ切り替え　P：画質（PS1 / PS2 / HD）　R：リスタート</p>
+    C：カメラ切り替え　P：画質（PS1 / PS2 / HD）　M：BGM　R：リスタート</p>
   <button id="start">スタート</button>
 </div>
 

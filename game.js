@@ -200,7 +200,6 @@ const PHYS = {
   mu: 1.35,                    // タイヤのグリップ（スポーツタイヤ相当）
   driftMu: 0.45,
   steerMax: 0.55,              // 最大舵角（rad）
-  turnAssist: 1.4,             // プレイヤーだけ曲がるときのグリップを上げる（ゲームとしての曲がりやすさ）
 };
 const SURFACES = {
   asphalt: { mu: 1, drag: 0, rough: 0 },
@@ -288,14 +287,14 @@ function updateCar(car, dt, raceTime, frozen) {
   // ハンドル（入力をなめらかに。速度が上がるほど舵角は小さく）
   let target = inp.steer;
   if (!target) target = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-  const rate = car.isPlayer ? (target === 0 ? 9 : 7) : 6; // ハンドルの切れる速さ（rad ではなく入力の割合/秒）
+  const rate = car.isPlayer ? (target === 0 ? 5 : 3.2) : 6;
   car.steer += Math.max(-rate * dt, Math.min(rate * dt, target - car.steer));
   const delta = car.steer * steerLimit(vf);
 
   // ヨー（自転車モデル）。グリップの限界を超えて曲がれない＝アンダーステア
   let yaw = vf * Math.tan(delta) / CAR.wheelbase;
   const drifting = inp.drift && v > 12 * U;
-  const muTurn = mu * (car.isPlayer ? PHYS.turnAssist : 1);
+  const muTurn = mu;
   const yawLimit = muTurn * G / Math.max(v, 1);
   if (drifting) yaw = Math.max(-yawLimit * 2.4, Math.min(yawLimit * 2.4, yaw * 1.6));
   else yaw = Math.max(-yawLimit * 1.04, Math.min(yawLimit * 1.04, yaw));
@@ -313,6 +312,11 @@ function updateCar(car, dt, raceTime, frozen) {
   vr = Math.abs(vr) <= latFix ? 0 : vr - Math.sign(vr) * latFix;
   if (drifting) vf -= Math.sign(vf) * 1.2 * U * dt;
   car.slip = vr;
+  // タイヤの鳴き具合（0〜1）：横滑り・グリップ限界近くの旋回・ドリフト。音と煙に使う
+  const gripUse = Math.abs(yaw * vf) / (muTurn * G);
+  const onTarmac = car.surface === 'asphalt' || car.surface === 'kerb';
+  car.squeal = onTarmac && v > 8 * U && !frozen
+    ? Math.min(1, Math.max(0, (Math.abs(vr) - 1.5 * U) / (6 * U), (gripUse - 0.8) / 0.2, drifting ? 0.8 : 0)) : 0;
 
   car.vx = nfx * vf - nfy * vr;
   car.vy = nfy * vf + nfx * vr;
@@ -534,56 +538,236 @@ function addSkid(car) {
 // ===== サウンド（WebAudio）=====
 const sound = {
   ctx: null,
+  bgmOn: (() => { try { return localStorage.getItem('turbo-bgm') !== 'off'; } catch (e) { return true; } })(),
   init() {
     try {
       const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      this.master = ctx.createGain(); this.master.gain.value = 0;
-      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400; lp.Q.value = 2;
-      this.lp = lp;
-      this.o1 = ctx.createOscillator(); this.o1.type = 'sawtooth';
-      this.o2 = ctx.createOscillator(); this.o2.type = 'square';
-      const g2 = ctx.createGain(); g2.gain.value = 0.35;
-      this.o1.connect(lp); this.o2.connect(g2).connect(lp);
-      lp.connect(this.master).connect(ctx.destination);
-      this.o1.start(); this.o2.start();
-      // タイヤのスキール音（ノイズ）
+      // 全体：コンプレッサーで音割れを防ぐ
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.ratio.value = 4;
+      comp.connect(ctx.destination);
+      this.sfx = ctx.createGain(); this.sfx.gain.value = 1; this.sfx.connect(comp);
+      this.bgmBus = ctx.createGain(); this.bgmBus.gain.value = this.bgmOn ? 0.55 : 0; this.bgmBus.connect(comp);
+
+      // ノイズ（スキール音・ドラムで共用）
       const buf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const d = buf.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-      const noise = ctx.createBufferSource(); noise.buffer = buf; noise.loop = true;
-      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2200; bp.Q.value = 6;
+      this.noiseBuf = buf;
+
+      // エンジン音：車ごとに 1 つ（ほかの車は距離で音量、左右の位置でパン、ドップラー効果つき）
+      this.voices = new Map();
+
+      // タイヤのスキール音「キキーッ」：揺れる高い音＋帯域ノイズ
       this.squeal = ctx.createGain(); this.squeal.gain.value = 0;
-      noise.connect(bp).connect(this.squeal).connect(ctx.destination);
-      noise.start();
+      const sqTone = ctx.createOscillator(); sqTone.type = 'triangle'; sqTone.frequency.value = 1150;
+      const vib = ctx.createOscillator(); vib.frequency.value = 9;
+      const vibAmt = ctx.createGain(); vibAmt.gain.value = 60;
+      vib.connect(vibAmt).connect(sqTone.frequency);
+      const toneG = ctx.createGain(); toneG.gain.value = 0.5;
+      sqTone.connect(toneG).connect(this.squeal);
+      const noise = ctx.createBufferSource(); noise.buffer = buf; noise.loop = true;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2300; bp.Q.value = 5;
+      noise.connect(bp).connect(this.squeal);
+      this.sqTone = sqTone;
+      this.squeal.connect(this.sfx);
+      sqTone.start(); vib.start(); noise.start();
+
+      this.startBgm();
     } catch (e) { this.ctx = null; }
   },
-  engine(car) {
+  voice(car) {
+    let v = this.voices.get(car.id);
+    if (v) return v;
+    const ctx = this.ctx;
+    v = {};
+    v.o1 = ctx.createOscillator(); v.o1.type = 'sawtooth';
+    v.o2 = ctx.createOscillator(); v.o2.type = 'square';
+    const g2 = ctx.createGain(); g2.gain.value = 0.35;
+    v.lp = ctx.createBiquadFilter(); v.lp.type = 'lowpass'; v.lp.frequency.value = 1000; v.lp.Q.value = 2;
+    v.gain = ctx.createGain(); v.gain.gain.value = 0;
+    v.pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    v.o1.connect(v.lp); v.o2.connect(g2).connect(v.lp);
+    v.lp.connect(v.gain);
+    if (v.pan) v.gain.connect(v.pan).connect(this.sfx); else v.gain.connect(this.sfx);
+    v.o1.start(); v.o2.start();
+    this.voices.set(car.id, v);
+    return v;
+  },
+  // 毎フレーム：自分の車と、ほかの車のエンジン音・スキール音
+  update(player, cars) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const f = car.rpm / 60 * 2; // 4 気筒：回転数の 2 倍が点火周波数
-    this.o1.frequency.setTargetAtTime(f, t, 0.03);
-    this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.lp.frequency.setTargetAtTime(600 + car.rpm * 0.25 + (car.input.up ? 600 : 0), t, 0.05);
-    this.master.gain.setTargetAtTime(car.input.up ? 0.07 : 0.04, t, 0.08);
-    const sq = Math.min(1, Math.max(0, (Math.abs(car.slip) - 2 * U) / (8 * U)));
-    this.squeal.gain.setTargetAtTime(car.surface === 'asphalt' || car.surface === 'kerb' ? sq * 0.05 : 0, t, 0.05);
+    const ra = player.angle, rx = -Math.sin(ra), ry = Math.cos(ra);
+    const C = 343 * U; // 音速
+    for (const car of cars) {
+      const v = this.voice(car);
+      let f = car.rpm / 60 * 2; // 4 気筒：回転数の 2 倍が点火周波数
+      let gain, pan = 0, cut = 600 + car.rpm * 0.25 + (car.input.up ? 600 : 0);
+      if (car === player) {
+        gain = car.input.up ? 0.07 : 0.04;
+      } else {
+        const dx = car.x - player.x, dy = car.y - player.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        gain = (car.input.up ? 0.06 : 0.035) / (1 + (dist / (12 * U)) ** 2);
+        pan = Math.max(-0.9, Math.min(0.9, (dx * rx + dy * ry) / dist));
+        const away = ((car.vx - player.vx) * dx + (car.vy - player.vy) * dy) / dist;
+        f *= C / (C + Math.max(-0.5 * C, Math.min(0.5 * C, away)));
+        cut *= 0.7; // 遠くの音はこもる
+      }
+      v.o1.frequency.setTargetAtTime(f, t, 0.03);
+      v.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+      v.lp.frequency.setTargetAtTime(cut, t, 0.05);
+      v.gain.gain.setTargetAtTime(gain, t, 0.08);
+      if (v.pan) v.pan.pan.setTargetAtTime(pan, t, 0.05);
+    }
+    // スキール音：自分の車＋近くの車
+    let sq = player.squeal || 0;
+    for (const car of cars) {
+      if (car === player || !car.squeal) continue;
+      const dist = Math.hypot(car.x - player.x, car.y - player.y);
+      sq = Math.max(sq, car.squeal / (1 + (dist / (10 * U)) ** 2));
+    }
+    this.squeal.gain.setTargetAtTime(sq * 0.09, t, sq > 0 ? 0.03 : 0.08);
+    this.sqTone.frequency.setTargetAtTime(1000 + sq * 350, t, 0.1);
   },
-  beep(freq, dur = 0.15) {
+  beep(freq, dur = 0.15, vol = 0.08, when = 0) {
     if (!this.ctx) return;
+    const t = this.ctx.currentTime + when;
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.frequency.value = freq; o.type = 'square';
-    g.gain.setValueAtTime(0.08, this.ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + dur);
-    o.connect(g).connect(this.ctx.destination);
-    o.start(); o.stop(this.ctx.currentTime + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(this.sfx);
+    o.start(t); o.stop(t + dur);
+  },
+  // 1 周ごとの「ピッ」（ベストラップ更新なら「ピピッ」）
+  lap(best) {
+    this.beep(1760, 0.14, 0.09);
+    if (best) this.beep(2349, 0.2, 0.09, 0.12);
   },
   bump(v) { if (v > 0.15) this.beep(70, 0.08 * v + 0.05); },
   mute() {
     if (!this.ctx) return;
-    this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
-    this.squeal.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+    const t = this.ctx.currentTime;
+    for (const v of this.voices.values()) v.gain.gain.setTargetAtTime(0, t, 0.1);
+    this.squeal.gain.setTargetAtTime(0, t, 0.05);
+  },
+  toggleBgm() {
+    this.bgmOn = !this.bgmOn;
+    try { localStorage.setItem('turbo-bgm', this.bgmOn ? 'on' : 'off'); } catch (e) { /* 無視 */ }
+    if (this.ctx) this.bgmBus.gain.setTargetAtTime(this.bgmOn ? 0.55 : 0, this.ctx.currentTime, 0.1);
+    updateBgmButton();
+  },
+
+  // ===== BGM：オリジナルのユーロビート風（155BPM・Am）をその場で合成 =====
+  startBgm() {
+    const ctx = this.ctx;
+    // リード・アルペジオ用の付点 8 分ディレイ
+    this.echo = ctx.createDelay(1);
+    this.echo.delayTime.value = 60 / BGM.bpm * 0.75;
+    const fb = ctx.createGain(); fb.gain.value = 0.3;
+    const wet = ctx.createGain(); wet.gain.value = 0.35;
+    this.echo.connect(fb).connect(this.echo);
+    this.echo.connect(wet).connect(this.bgmBus);
+    this.step = 0;
+    this.nextTime = ctx.currentTime + 0.1;
+    const tick = () => {
+      // 0.12 秒先までの 16 分音符を予約する
+      while (this.nextTime < ctx.currentTime + 0.12) { this.playStep(this.step, this.nextTime); this.nextTime += 60 / BGM.bpm / 4; this.step++; }
+    };
+    setInterval(tick, 25);
+  },
+  playStep(step, t) {
+    const s = step % 16, bar = Math.floor(step / 16) % 16;
+    const section = bar < 8 ? 'A' : 'B';
+    const ch = BGM.chords[BGM.prog[bar % 8]];
+    const sp = 60 / BGM.bpm / 4;
+    // ドラム：4 つ打ちのキック、裏のオープンハイハット、2・4 拍のスネア
+    if (s % 4 === 0) this.kick(t);
+    if (s % 4 === 2) this.hat(t, 0.12, 0.16);
+    else this.hat(t, 0.025, 0.05);
+    if (s === 4 || s === 12) this.snare(t);
+    if (bar % 8 === 7 && s >= 12) this.snare(t, 0.5); // 8 小節ごとのフィル
+    // ベース：オクターブを行き来する 8 分
+    if (s % 2 === 0) this.synth(t, ch.root + (s % 4 === 2 ? 12 : 0), sp * 1.7, 'sawtooth', 0.22, 700, false);
+    // アルペジオ（16 分）
+    const arp = [ch.notes[0] + 12, ch.notes[1] + 12, ch.notes[2] + 12, ch.notes[0] + 24];
+    this.synth(t, arp[s % 4], sp * 0.8, 'square', section === 'A' ? 0.045 : 0.025, 3200, true);
+    if (section === 'A') {
+      // シンコペーションのコード・スタブ
+      if ([0, 3, 6, 10, 12].includes(s)) for (const n of ch.notes) { this.synth(t, n, sp * 1.5, 'sawtooth', 0.035, 2600, false, 8); this.synth(t, n, sp * 1.5, 'sawtooth', 0.035, 2600, false, -8); }
+    } else if (s % 2 === 0) {
+      // リードのメロディ（8 分単位。0 = 前の音を伸ばす、-1 = 休み）
+      const mel = BGM.melody[bar % 8], i = s / 2, n = mel[i];
+      if (n > 0) {
+        let len = 1;
+        while (i + len < 8 && mel[i + len] === 0) len++;
+        this.synth(t, n, sp * 2 * len * 0.92, 'sawtooth', 0.07, 3800, true, 6);
+        this.synth(t, n, sp * 2 * len * 0.92, 'square', 0.05, 3800, true, -6);
+      }
+    }
+  },
+  synth(t, midi, dur, type, vol, cutoff, echo, detune = 0) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator(); o.type = type;
+    o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12); o.detune.value = detune;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = 3;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.005);
+    g.gain.setTargetAtTime(vol * 0.6, t + 0.01, dur * 0.4);
+    g.gain.setTargetAtTime(0, t + dur, 0.03);
+    o.connect(f).connect(g).connect(this.bgmBus);
+    if (echo) g.connect(this.echo);
+    o.start(t); o.stop(t + dur + 0.2);
+  },
+  kick(t) {
+    const ctx = this.ctx, o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    g.gain.setValueAtTime(0.55, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    o.connect(g).connect(this.bgmBus); o.start(t); o.stop(t + 0.3);
+  },
+  noiseHit(t, type, freq, vol, dur) {
+    const ctx = this.ctx, n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    n.buffer = this.noiseBuf; f.type = type; f.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    n.connect(f).connect(g).connect(this.bgmBus);
+    n.start(t, Math.random() * 0.5); n.stop(t + dur + 0.02);
+  },
+  hat(t, dur, vol) { this.noiseHit(t, 'highpass', 7500, vol, dur); },
+  snare(t, k = 1) {
+    this.noiseHit(t, 'bandpass', 1900, 0.3 * k, 0.16);
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'triangle'; o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(140, t + 0.08);
+    g.gain.setValueAtTime(0.18 * k, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    o.connect(g).connect(this.bgmBus); o.start(t); o.stop(t + 0.12);
   },
 };
+// BGM の譜面（オリジナル）。コード進行 F - G - Em - Am - F - G - Am - Am
+const BGM = {
+  bpm: 155,
+  chords: {
+    F: { root: 29, notes: [53, 57, 60] },
+    G: { root: 31, notes: [55, 59, 62] },
+    Em: { root: 28, notes: [52, 55, 59] },
+    Am: { root: 33, notes: [57, 60, 64] },
+  },
+  prog: ['F', 'G', 'Em', 'Am', 'F', 'G', 'Am', 'Am'],
+  melody: [
+    [72, 0, 72, 74, 76, 0, 74, 72],
+    [74, 0, 74, 76, 79, 0, 76, 74],
+    [76, 0, 79, 0, 83, 0, 81, 79],
+    [81, 0, 0, 0, 76, 0, 72, 0],
+    [77, 0, 76, 77, 81, 0, 79, 77],
+    [79, 0, 77, 79, 83, 0, 81, 79],
+    [84, 0, 83, 81, 76, 0, 79, 81],
+    [81, 0, 0, 0, 0, 0, -1, -1],
+  ],
+};
+function updateBgmButton() {
+  const b = document.getElementById('bgm');
+  if (b) b.textContent = sound.bgmOn ? '♪ BGM ON' : '♪ BGM OFF';
+}
 
 // ===== 入力 =====
 const keys = { up: false, down: false, left: false, right: false, drift: false };
@@ -594,6 +778,7 @@ const KEYMAP = {
 addEventListener('keydown', (e) => {
   if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); }
   if (e.code === 'KeyR' && game.state !== 'title') startRace();
+  if (e.code === 'KeyM') sound.toggleBgm();
   if (e.code === 'Enter' && (game.state === 'title' || game.state === 'result')) startRace();
 });
 addEventListener('keyup', (e) => { if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false; });
@@ -626,6 +811,8 @@ function startRace(byUser = true) {
   if (byUser && !sound.ctx) sound.init();
   if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
   clearSkids();
+  game.lapPopup = null;
+  if (typeof clearSmoke === 'function') clearSmoke();
   aiProfile = aiProfile || track.speedProfile(PHYS.mu * 0.97, PHYS.brake * 0.8, 72 * U);
   const N = track.N;
   game.cars = [];
@@ -664,6 +851,8 @@ function finishRace() {
 }
 
 document.getElementById('start').addEventListener('click', () => startRace());
+document.getElementById('bgm').addEventListener('click', (e) => { sound.toggleBgm(); e.currentTarget.blur(); });
+updateBgmButton();
 
 function rankCompare(a, b) {
   if (a.finished && b.finished) return a.place - b.place;
@@ -719,7 +908,14 @@ function update(dt) {
     else if (racing) updateAI(car, dt, p);
     else Object.assign(car.input, { up: false, down: false, steer: 0 });
     // スタート前は車を止めておく（アクセルで空ぶかしだけできる）
+    const laps = car.lapTimes.length;
     updateCar(car, dt, game.time, !racing);
+    if (car.isPlayer && car.lapTimes.length > laps) {
+      const t = car.lapTimes[car.lapTimes.length - 1];
+      const best = t <= Math.min(...car.lapTimes);
+      game.lapPopup = { time: t, best, num: car.lapTimes.length, life: 3 };
+      sound.lap(best);
+    }
   }
   collideCars(game.cars);
   for (const car of game.cars) collideObstacles(car);
@@ -733,8 +929,9 @@ function update(dt) {
     if (game.resultDelay <= 0) { game.resultDelay = null; finishRace(); }
   }
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
+  if (game.lapPopup) { game.lapPopup.life -= dt; if (game.lapPopup.life <= 0) game.lapPopup = null; }
   for (const car of game.cars) if (car.respawnFlash) car.respawnFlash = Math.max(0, car.respawnFlash - dt * 3);
-  if (game.state === 'race' || game.state === 'countdown') sound.engine(p);
+  if (game.state === 'race' || game.state === 'countdown') sound.update(p, game.cars);
 }
 
 // =====================================================================
@@ -1627,6 +1824,120 @@ function pushSkidQuad(a, b) {
 }
 function clearSkids() { skidHead = 0; skidCount = 0; skidGeo.setDrawRange(0, 0); }
 
+
+// ---- タイヤスモーク（パーティクル）----
+const SMOKE_MAX = 600;
+const smokeGeo = new THREE.BufferGeometry();
+const smokePos = new Float32Array(SMOKE_MAX * 3), smokeSize = new Float32Array(SMOKE_MAX), smokeAlpha = new Float32Array(SMOKE_MAX);
+smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(smokeSize, 1));
+smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(smokeAlpha, 1));
+const smokeTex = canvasTexture(128, 128, (g, w, h) => {
+  for (let i = 0; i < 14; i++) { // もくもくした塊
+    const x = w / 2 + rnd(-22, 22), y = h / 2 + rnd(-22, 22), r = rnd(18, 34);
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  }
+}, { repeat: false, scale: 0.5 });
+const smokeMat = new THREE.ShaderMaterial({
+  uniforms: { map: { value: smokeTex }, uScale: { value: 300 }, fogColor: { value: HORIZON }, fogNear: { value: 1 }, fogFar: { value: 2 } },
+  vertexShader: `
+    attribute float aSize; attribute float aAlpha; varying float vAlpha; varying float vDepth; uniform float uScale;
+    #include <common>
+    #include <logdepthbuf_pars_vertex>
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = aSize * uScale / max(-mv.z, 1.0);
+      vAlpha = aAlpha; vDepth = -mv.z;
+      #include <logdepthbuf_vertex>
+    }`,
+  fragmentShader: `
+    uniform sampler2D map; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
+    varying float vAlpha; varying float vDepth;
+    #include <common>
+    #include <logdepthbuf_pars_fragment>
+    void main() {
+      #include <logdepthbuf_fragment>
+      vec4 t = texture2D(map, gl_PointCoord);
+      vec3 col = mix(vec3(0.86, 0.86, 0.88), fogColor, smoothstep(fogNear, fogFar, vDepth));
+      gl_FragColor = vec4(col, t.a * vAlpha);
+      if (gl_FragColor.a < 0.01) discard;
+    }`,
+  transparent: true, depthWrite: false,
+});
+const smokePoints = new THREE.Points(smokeGeo, smokeMat);
+smokePoints.frustumCulled = false;
+scene.add(smokePoints);
+const smokeP = Array.from({ length: SMOKE_MAX }, () => ({ life: 0, max: 1, vx: 0, vy: 0, vz: 0, s0: 1, a0: 0 }));
+let smokeHead = 0;
+function clearSmoke() { for (const q of smokeP) q.life = 0; }
+function emitSmoke(x, y, z, vx, vz, k) {
+  const q = smokeP[smokeHead];
+  smokeHead = (smokeHead + 1) % SMOKE_MAX;
+  q.life = q.max = rnd(1.2, 2.2);
+  q.vx = vx * 0.25 + rnd(-0.8, 0.8) * U; q.vz = vz * 0.25 + rnd(-0.8, 0.8) * U; q.vy = rnd(0.4, 1.0) * U;
+  q.s0 = rnd(0.9, 1.4) * U; q.a0 = 0.55 * k;
+  q.x = x; q.y = y; q.z = z;
+}
+function updateSmoke(dt) {
+  // 鳴いているタイヤ（後輪）から煙を出す
+  for (const car of game.cars) {
+    const k = car.squeal || 0;
+    if (k < 0.25) { car.smokeAcc = 0; continue; }
+    car.smokeAcc = (car.smokeAcc || 0) + dt * 70 * k;
+    const fx = Math.cos(car.angle), fy = Math.sin(car.angle), rx = -fy, ry = fx;
+    while (car.smokeAcc >= 1) {
+      car.smokeAcc -= 1;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const bx = car.x - fx * CAR.wheelbase / 2 + rx * side * CAR.track / 2, by = car.y - fy * CAR.wheelbase / 2 + ry * side * CAR.track / 2;
+      emitSmoke(bx, 0.35 * U, by, car.vx, car.vy, k);
+    }
+  }
+  smokeMat.uniforms.uScale.value = renderer.getDrawingBufferSize(_dbs).y / (2 * Math.tan(camera.fov * Math.PI / 360));
+  smokeMat.uniforms.fogNear.value = scene.fog.near; smokeMat.uniforms.fogFar.value = scene.fog.far;
+  const drag = Math.exp(-2.5 * dt);
+  smokeP.forEach((q, i) => {
+    if (q.life <= 0) { smokeAlpha[i] = 0; return; }
+    q.life -= dt;
+    q.vx *= drag; q.vz *= drag; q.vy *= Math.exp(-0.8 * dt);
+    q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt;
+    const t = 1 - Math.max(0, q.life) / q.max;
+    smokePos[i * 3] = q.x; smokePos[i * 3 + 1] = q.y; smokePos[i * 3 + 2] = q.z;
+    smokeSize[i] = q.s0 * (1 + t * 4);
+    smokeAlpha[i] = q.a0 * Math.min(1, t * 8) * Math.pow(1 - t, 1.5);
+  });
+  smokeGeo.attributes.position.needsUpdate = true;
+  smokeGeo.attributes.aSize.needsUpdate = true;
+  smokeGeo.attributes.aAlpha.needsUpdate = true;
+}
+const _dbs = new THREE.Vector2();
+
+// ---- スピード感：集中線（HUD に描く）----
+function speedFx() {
+  const p = game.player;
+  if (!p || game.state !== 'race' || CAM_MODES[game.camMode] === 'top') return 0;
+  return Math.max(0, Math.min(1, (p.speed * 0.36 - 90) / 90)); // 90km/h から出始め、180km/h で最大
+}
+function drawSpeedLines(k) {
+  if (k <= 0) return;
+  const cx = W / 2, cy = H * 0.45, R = Math.hypot(W, H) * 0.6;
+  ctx.save();
+  const n = Math.round(14 + 40 * k);
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r0 = R * rnd(0.42, 0.62), wid = rnd(0.004, 0.012);
+    ctx.fillStyle = `rgba(255,255,255,${(0.12 + 0.28 * k) * rnd(0.4, 1)})`;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    ctx.lineTo(cx + Math.cos(a - wid) * R, cy + Math.sin(a - wid) * R);
+    ctx.lineTo(cx + Math.cos(a + wid) * R, cy + Math.sin(a + wid) * R);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
 // ---- 太陽とレンズフレア（HUD に描く）----
 const _sunV = new THREE.Vector3(), _camDir = new THREE.Vector3();
 function drawSunAndFlare() {
@@ -1707,6 +2018,14 @@ function updateCamera(dt) {
   // 縁石やグラベルの上では少し揺らす
   const rough = SURFACES[p.surface].rough * Math.min(1, spd / (20 * U));
   if (rough) camera.position.y += (Math.random() - 0.5) * 0.3 * rough;
+  // 速くなると画面が小刻みに揺れる
+  const sk = speedFx();
+  if (sk > 0 && mode !== 'top') {
+    camera.position.x += (Math.random() - 0.5) * 0.07 * U * sk;
+    camera.position.y += (Math.random() - 0.5) * 0.07 * U * sk;
+    camera.position.z += (Math.random() - 0.5) * 0.07 * U * sk;
+    camera.rotation.z += (Math.random() - 0.5) * 0.006 * sk;
+  }
   const fov = 58 + Math.min(1, spd / (70 * U)) * 12;
   camera.fov += (fov - camera.fov) * (1 - Math.exp(-3 * dt));
   camera.updateProjectionMatrix();
@@ -1804,7 +2123,7 @@ function drawHUD() {
   ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   ctx.font = '13px "DotGothic16", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.75)';
-  if (!isTouch) ctx.fillText(`C：カメラ　P：画質（${gfxName}）`, 16, H - 16);
+  if (!isTouch) ctx.fillText(`C：カメラ　P：画質（${gfxName}）　M：BGM`, 16, H - 16);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1827,6 +2146,29 @@ function drawHUD() {
     ctx.strokeText('FINAL LAP', W / 2, H * 0.3);
     ctx.fillText('FINAL LAP', W / 2, H * 0.3);
   }
+  // 1 周ごとのラップタイム（画面中央）
+  const lp = game.lapPopup;
+  if (lp && game.state !== 'title') {
+    const al = Math.min(1, lp.life / 0.5, (3 - lp.life) / 0.15);
+    ctx.save();
+    ctx.globalAlpha = al;
+    ctx.fillStyle = 'rgba(0,0,0,.5)';
+    ctx.fillRect(W / 2 - 170, H * 0.42 - 44, 340, lp.best && lp.num > 1 ? 112 : 88);
+    ctx.font = 'bold 18px "DotGothic16", system-ui, sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`LAP ${lp.num}`, W / 2, H * 0.42 - 24);
+    ctx.font = 'bold 44px "DotGothic16", system-ui, sans-serif';
+    ctx.fillStyle = lp.best ? '#ffd23f' : '#fff';
+    ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 5;
+    ctx.strokeText(fmt(lp.time), W / 2, H * 0.42 + 14);
+    ctx.fillText(fmt(lp.time), W / 2, H * 0.42 + 14);
+    if (lp.best && lp.num > 1) {
+      ctx.font = 'bold 18px "DotGothic16", system-ui, sans-serif';
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillText('ベストラップ！', W / 2, H * 0.42 + 52);
+    }
+    ctx.restore();
+  }
   if (game.state === 'countdown' || game.goFlash > 0) {
     ctx.font = 'bold 120px "DotGothic16", system-ui, sans-serif';
     const txt = game.state === 'countdown' ? String(Math.ceil(game.countdown)) : 'GO!';
@@ -1848,6 +2190,7 @@ function render(dt) {
   syncCarMeshes();
   for (const c of game.cars) updateCarMesh(c, dt);
   updateCamera(dt);
+  updateSmoke(dt);
   sky.position.copy(camera.position);
   backdrop.position.set(camera.position.x, camera.position.y + BACKDROP_H / 2 - 40 * U, camera.position.z);
   renderer.render(scene, camera);
@@ -1855,6 +2198,7 @@ function render(dt) {
   ctx.setTransform(HUD_SCALE, 0, 0, HUD_SCALE, 0, 0);
   ctx.clearRect(0, 0, W, H);
   drawSunAndFlare();
+  drawSpeedLines(speedFx());
   // 小さい画面（スマホ）では HUD 全体を縮小して描く。W, H を一時的に縮小後の座標系に置き換える
   const ui = Math.max(0.55, Math.min(1, Math.min(W, H) / 520));
   const realW = W, realH = H;
