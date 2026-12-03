@@ -4,18 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Turbo Circuit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
 <style>
-  html, body { margin: 0; height: 100%; background: #8ec5ea; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
+  html, body { margin: 0; height: 100%; background: #8ec5ea; overflow: hidden; font-family: "DotGothic16", system-ui, sans-serif; color: #fff; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
   #hud { position: fixed; inset: 0; pointer-events: none; }
   #overlay {
     position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: rgba(0,0,0,.55); text-align: center; gap: 12px; padding: 16px;
   }
-  #overlay h1 { font-size: clamp(32px, 8vw, 64px); margin: 0; letter-spacing: 2px; font-style: italic; color: #ffd23f; text-shadow: 3px 3px 0 #c0392b; }
+  #overlay h1 { font-size: clamp(32px, 8vw, 64px); margin: 0; letter-spacing: 4px; color: #ffd23f; text-shadow: 4px 4px 0 #c0392b, 8px 8px 0 rgba(0,0,0,.5); }
   #overlay p { margin: 0; max-width: 520px; line-height: 1.6; }
   #overlay button {
-    font-size: 20px; padding: 12px 32px; border: 0; border-radius: 8px; background: #ffd23f; color: #222; font-weight: bold; cursor: pointer;
+    font-family: inherit; font-size: 20px; padding: 12px 32px; border: 0; border-radius: 0; background: #ffd23f; color: #222; cursor: pointer;
+    box-shadow: 4px 4px 0 #c0392b;
   }
   .hidden { display: none !important; }
   #touch { position: fixed; bottom: 16px; left: 0; right: 0; display: none; justify-content: space-between; padding: 0 16px; pointer-events: none; }
@@ -37,7 +41,7 @@
   <p id="msg">3周で1位を目指せ！<br>
     ↑ / W：アクセル　↓ / S：ブレーキ・バック<br>
     ← → / A D：ハンドル　Space：ドリフト（サイドブレーキ）<br>
-    C：カメラ切り替え　R：リスタート</p>
+    C：カメラ切り替え　P：画質（PS1 / PS2 / HD）　R：リスタート</p>
   <button id="start">スタート</button>
 </div>
 

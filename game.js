@@ -716,7 +716,7 @@ let W = 0, H = 0, DPR = 1;
 // 色指定（#rrggbb）を sRGB として正しく扱う
 THREE.ColorManagement.legacyMode = false;
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputEncoding = THREE.sRGBEncoding;
@@ -767,12 +767,91 @@ sun.shadow.normalBias = 0.5;
 scene.add(sun, sun.target);
 const SUN_OFFSET = SUN_DIR.clone().multiplyScalar(200 * U);
 
+// ---- 画質モード（PS1 / PS2 / HD）----
+// PS1：240 ライン・頂点のガタつき・15bit カラー＋ディザ・短い描画距離
+// PS2：448 ライン・軽いディザ・やや短い描画距離
+const GFX_MODES = {
+  PS1: { lines: 240, hudLines: 480, snap: 1, colorLevels: 31, fog: [120, 650], shadows: false, nearest: true },
+  PS2: { lines: 448, hudLines: 720, snap: 0, colorLevels: 63, fog: [250, 1400], shadows: false, nearest: false },
+  HD: { lines: 0, hudLines: 0, snap: 0, colorLevels: 0, fog: [400, 2200], shadows: true, nearest: false },
+};
+const GFX_ORDER = ['PS1', 'PS2', 'HD'];
+let gfxName = 'PS1';
+try { const saved = localStorage.getItem('turbo-gfx'); if (GFX_MODES[saved]) gfxName = saved; } catch (e) { /* 無視 */ }
+const RETRO_UNIFORMS = {
+  uSnap: { value: 1 },
+  uSnapRes: { value: new THREE.Vector2(320, 240) },
+  uColorLevels: { value: 31 },
+};
+// すべてのマテリアルのシェーダーに「頂点のスナップ」と「減色＋ディザ」を差し込む
+const RETRO_VERT = `
+  if (uSnap > 0.5 && gl_Position.w > 0.0) {
+    vec2 grid = uSnapRes * 0.5;
+    gl_Position.xy = floor(gl_Position.xy / gl_Position.w * grid + 0.5) / grid * gl_Position.w;
+  }`;
+const RETRO_FRAG = `
+  if (uColorLevels > 0.5) {
+    ivec2 q = ivec2(mod(gl_FragCoord.xy, 4.0));
+    int i = q.x + q.y * 4;
+    float bayer[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
+    float d = (bayer[i] + 0.5) / 16.0 - 0.5;
+    gl_FragColor.rgb = floor(clamp(gl_FragColor.rgb, 0.0, 1.0) * uColorLevels + 0.5 + d) / uColorLevels;
+  }`;
+function retroizeMaterial(mat) {
+  if (!mat || mat.userData.retro) return;
+  mat.userData.retro = true;
+  if (mat.isShaderMaterial) {
+    mat.uniforms = Object.assign(mat.uniforms, RETRO_UNIFORMS);
+    mat.fragmentShader = mat.fragmentShader.replace(/}\s*$/, RETRO_FRAG + '\n}').replace(/^/, 'uniform float uColorLevels;\n');
+    return;
+  }
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, RETRO_UNIFORMS);
+    shader.vertexShader = 'uniform float uSnap;\nuniform vec2 uSnapRes;\n' + shader.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>' + RETRO_VERT);
+    shader.fragmentShader = 'uniform float uColorLevels;\n' + shader.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + RETRO_FRAG);
+  };
+  mat.customProgramCacheKey = () => 'retro';
+}
+function retroize(obj) {
+  obj.traverse((o) => {
+    if (!o.material) return;
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach(retroizeMaterial);
+  });
+}
+const allTextures = [];
+
+function applyGfx() {
+  const g = GFX_MODES[gfxName];
+  RETRO_UNIFORMS.uSnap.value = g.snap;
+  RETRO_UNIFORMS.uColorLevels.value = g.colorLevels;
+  scene.fog.near = g.fog[0] * U; scene.fog.far = g.fog[1] * U;
+  sun.castShadow = g.shadows;
+  for (const t of allTextures) {
+    t.magFilter = g.nearest ? THREE.NearestFilter : THREE.LinearFilter;
+    t.minFilter = g.nearest ? THREE.NearestMipmapNearestFilter : THREE.LinearMipmapLinearFilter;
+    t.anisotropy = g.nearest ? 1 : renderer.capabilities.getMaxAnisotropy();
+    t.needsUpdate = true;
+  }
+  canvas.style.imageRendering = g.lines ? 'pixelated' : 'auto';
+  hud.style.imageRendering = g.hudLines ? 'pixelated' : 'auto';
+  try { localStorage.setItem('turbo-gfx', gfxName); } catch (e) { /* 無視 */ }
+  resize();
+}
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyP') { gfxName = GFX_ORDER[(GFX_ORDER.indexOf(gfxName) + 1) % GFX_ORDER.length]; applyGfx(); }
+});
+
+let HUD_SCALE = 1;
 function resize() {
-  DPR = Math.min(2, window.devicePixelRatio || 1);
+  const g = GFX_MODES[gfxName];
   W = innerWidth; H = innerHeight;
+  const dev = Math.min(2, window.devicePixelRatio || 1);
+  DPR = g.lines ? g.lines / H : dev;            // 3D の解像度（PS1 は縦 240 ライン）
+  HUD_SCALE = g.hudLines ? g.hudLines / H : dev; // HUD の解像度
   renderer.setPixelRatio(DPR);
   renderer.setSize(W, H, false);
-  hud.width = W * DPR; hud.height = H * DPR;
+  RETRO_UNIFORMS.uSnapRes.value.set(Math.round(W * DPR), Math.round(H * DPR));
+  hud.width = Math.round(W * HUD_SCALE); hud.height = Math.round(H * HUD_SCALE);
   camera.aspect = W / H;
   camera.updateProjectionMatrix();
 }
@@ -780,11 +859,17 @@ addEventListener('resize', resize);
 resize();
 
 // ---- テクスチャ（Canvas で生成）----
+// 当時風に低解像度のテクスチャにする（文字の入ったものは少しだけ）
 function canvasTexture(w, h, draw, repeat = true) {
+  const src = document.createElement('canvas');
+  src.width = w; src.height = h;
+  draw(src.getContext('2d'), w, h);
+  const k = repeat ? 0.25 : 0.5;
   const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  draw(c.getContext('2d'), w, h);
+  c.width = Math.max(4, Math.round(w * k)); c.height = Math.max(4, Math.round(h * k));
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   const t = new THREE.CanvasTexture(c);
+  allTextures.push(t);
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.encoding = THREE.sRGBEncoding;
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -836,7 +921,7 @@ const checkerTex = canvasTexture(64, 64, (g, w, h) => {
 // ---- 地面 ----
 const center = { x: (track.bounds.minX + track.bounds.maxX) / 2, y: (track.bounds.minY + track.bounds.maxY) / 2 };
 (function groundPlane() {
-  const geo = new THREE.PlaneGeometry(9000 * U, 9000 * U);
+  const geo = new THREE.PlaneGeometry(9000 * U, 9000 * U, 150, 150); // フォグと頂点スナップのため細かく分割
   geo.rotateX(-Math.PI / 2);
   // ワールド座標を UV に（芝のしま模様をワールドに固定）
   const pos = geo.attributes.position, uv = geo.attributes.uv;
@@ -946,7 +1031,7 @@ for (const s of [-1, 1]) {
   const bannerTex = canvasTexture(1024, 96, (g, w, h) => {
     g.fillStyle = '#1b1f27'; g.fillRect(0, 0, w, h);
     g.fillStyle = '#c8202a'; g.fillRect(0, h - 10, w, 10);
-    g.fillStyle = '#ffffff'; g.font = 'bold italic 60px system-ui, sans-serif';
+    g.fillStyle = '#ffffff'; g.font = 'bold 60px "DotGothic16", system-ui, sans-serif';
     g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('TURBO CIRCUIT', w / 2, h / 2 - 2);
   }, false);
@@ -1015,7 +1100,7 @@ for (const s of [-1, 1]) {
     roughness: 0.6,
     map: canvasTexture(512, 128, (g, w, h) => {
       g.fillStyle = bg; g.fillRect(0, 0, w, h);
-      g.fillStyle = fg; g.font = 'bold italic 72px system-ui, sans-serif';
+      g.fillStyle = fg; g.font = 'bold 72px "DotGothic16", system-ui, sans-serif';
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, w / 2, h / 2 + 4);
     }, false),
   }));
@@ -1096,86 +1181,245 @@ for (const s of [-1, 1]) {
 })();
 
 // ---- 車のモデル（実寸：全長 4.5m・全幅 1.85m・全高 1.3m）----
-const wheelGeo = new THREE.CylinderGeometry(CAR.wheelR, CAR.wheelR, 0.24 * U, 20);
-wheelGeo.rotateX(Math.PI / 2);
-const tyreMat = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.95 });
-const rimMat = new THREE.MeshStandardMaterial({ color: 0xc8cdd2, metalness: 0.9, roughness: 0.25 });
-const rimGeo = new THREE.CylinderGeometry(CAR.wheelR * 0.68, CAR.wheelR * 0.68, 0.25 * U, 10); rimGeo.rotateX(Math.PI / 2);
-const spokeGeo = new THREE.BoxGeometry(CAR.wheelR * 1.25, 0.05 * U, 0.27 * U);
-const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0d1218, roughness: 0.05, metalness: 0.2, clearcoat: 1, envMapIntensity: 1.5 });
-const blackMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.7 });
-const lightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4d6, emissiveIntensity: 0.6, roughness: 0.2 });
-const tailMat = new THREE.MeshStandardMaterial({ color: 0x660000, emissive: 0xff1a1a, emissiveIntensity: 0.5, roughness: 0.3 });
-const brakeLitMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 1.4 });
+// 前後方向（x）に並べた断面をつないで（ロフト）、なめらかな車体を作る。以下の寸法は m
+const CAR_SHAPE = {
+  halfLen: 2.25,
+  // 全幅（上から見て前後の端が丸くなる）
+  width(x) {
+    const t = Math.abs(x) / this.halfLen, p = x > 0 ? 3.2 : 5;
+    return 1.85 * Math.pow(Math.max(0, 1 - Math.pow(t, p)), 1 / p);
+  },
+  // ベルトライン（ボンネット・ドア上端・トランク）の高さ
+  belt(x) {
+    if (x >= 0.62) { const t = (x - 0.62) / 1.63; return 0.88 - 0.3 * Math.pow(t, 1.7); }
+    if (x >= -1.8) return 0.88 + 0.07 * (0.62 - x) / 2.42;
+    const t = (-1.8 - x) / 0.45; return 0.95 - 0.1 * t * t;
+  },
+  // 車体下端（ホイールアーチの部分は持ち上がる）
+  bottom(x) {
+    let b = 0.2;
+    if (x > 1.85) b += (x - 1.85) * 0.45;
+    if (x < -1.95) b += (-1.95 - x) * 0.4;
+    for (const wx of [1.3, -1.3]) {
+      const d = Math.abs(x - wx), r = 0.4;
+      if (d < r) b = Math.max(b, 0.33 + Math.sqrt(r * r - d * d));
+    }
+    return b;
+  },
+  // キャビン（窓まわり）
+  cabin: { front: 0.66, roofFront: 0.08, roofRear: -1.15, rear: -1.9, roofH: 1.3 },
+  roof(x) {
+    const c = this.cabin, belt = this.belt(x);
+    if (x > c.roofFront) { const t = (x - c.roofFront) / (c.front - c.roofFront); return belt + (c.roofH - belt) * (1 - Math.pow(t, 1.25)); }
+    if (x < c.roofRear) { const t = (c.roofRear - x) / (c.roofRear - c.rear); return belt + (c.roofH - belt) * (1 - Math.pow(t, 1.5)); }
+    const m = (x - (c.roofFront + c.roofRear) / 2) / ((c.roofFront - c.roofRear) / 2);
+    return c.roofH - 0.02 * m * m;
+  },
+};
 
-// 横から見た形（x：前後、y：高さ。単位 m）を押し出して車体を作る
-function extrude(profile, width, bevel) {
-  const s = new THREE.Shape();
-  profile.forEach(([x, y], i) => (i ? s.lineTo(x * U, y * U) : s.moveTo(x * U, y * U)));
-  s.closePath();
-  const geo = new THREE.ExtrudeGeometry(s, {
-    depth: width - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.8, bevelSegments: 3, curveSegments: 4,
-  });
-  geo.translate(0, 0, -(width - bevel * 2) / 2);
+function loft(stations, ringFn, ringN, closed, pickGroup) {
+  const pos = [], idx = [[], []];
+  for (const x of stations) for (const [y, z] of ringFn(x)) pos.push(x * U, y * U, z * U);
+  const per = ringN;
+  for (let i = 0; i < stations.length - 1; i++) {
+    for (let j = 0; j < (closed ? per : per - 1); j++) {
+      const j2 = (j + 1) % per;
+      const a = i * per + j, b = i * per + j2, c = (i + 1) * per + j, d = (i + 1) * per + j2;
+      const g = pickGroup ? pickGroup((stations[i] + stations[i + 1]) / 2, j, per) : 0;
+      idx[g].push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex([...idx[0], ...idx[1]]);
+  geo.addGroup(0, idx[0].length, 0);
+  geo.addGroup(idx[0].length, idx[1].length, 1);
+  geo.computeVertexNormals();
   return geo;
 }
-const bodyGeo = extrude([[-2.25, 0.28], [2.2, 0.28], [2.28, 0.5], [2.2, 0.68], [1.2, 0.84], [0.55, 0.88], [-0.4, 0.9], [-1.6, 0.92], [-2.2, 0.88], [-2.3, 0.6]], CAR.width - 0.1 * U, 0.12 * U);
-const cabinGeo = extrude([[0.62, 0.86], [-0.15, 1.28], [-1.05, 1.26], [-1.75, 0.9]], CAR.width - 0.42 * U, 0.12 * U);
+
+const carBodyGeo = (() => {
+  const S = CAR_SHAPE, stations = [];
+  for (let x = -S.halfLen; x <= S.halfLen + 1e-6; x += 0.15) stations.push(Math.max(-S.halfLen, Math.min(S.halfLen, x)));
+  const N = 22, n = 5; // 断面の点数と角の丸さ（超楕円の指数）
+  return loft(stations, (x) => {
+    const hw = S.width(x) / 2, b = S.bottom(x), h = S.belt(x);
+    const yc = (b + h) / 2, hh = (h - b) / 2;
+    const pts = [];
+    for (let k = 0; k < N; k++) {
+      const th = (k / N) * Math.PI * 2;
+      const c = Math.cos(th), s = Math.sin(th);
+      const zz = Math.sign(c) * Math.pow(Math.abs(c), 2 / n), yy = Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+      const tumble = 1 - 0.06 * Math.max(0, yy); // 上ほど少し内側へ
+      pts.push([yc + hh * yy, hw * zz * tumble]);
+    }
+    return pts;
+  }, N, true, null);
+})();
+
+// キャビン：ガラス（グループ 0）と塗装（グループ 1：ルーフ・ピラー）に塗り分ける
+const carCabinGeo = (() => {
+  const S = CAR_SHAPE, c = S.cabin, stations = [];
+  for (let x = c.rear; x <= c.front + 1e-6; x += 0.1) stations.push(Math.min(c.front, x));
+  const N = 12;
+  const sideFront = 0.42, sideRear = -1.62, bPillar = -0.48;
+  return loft(stations, (x) => {
+    const belt = S.belt(x) - 0.01, top = S.roof(x);
+    const wb = S.width(x) / 2 * 0.9, wt = S.width(x) / 2 * 0.66;
+    const pts = [];
+    for (let k = 0; k < N; k++) {
+      const ph = (k / (N - 1)) * Math.PI;
+      const s = Math.sin(ph), cc = Math.cos(ph);
+      pts.push([belt + (top - belt) * Math.pow(s, 0.35), cc * (wt + (wb - wt) * (1 - Math.pow(s, 0.6)))]);
+    }
+    return pts;
+  }, N, false, (x, j, per) => {
+    const t = Math.abs((j + 0.5) / (per - 1) * 2 - 1); // 0 = 中央（屋根）、1 = 側面の下端
+    const isTop = t < 0.62;
+    if (isTop) return x <= c.roofFront && x >= c.roofRear ? 1 : 0;
+    if (x > sideFront || x < sideRear) return 1;            // A ピラー・C ピラー
+    if (Math.abs(x - bPillar) < 0.05) return 1;               // B ピラー
+    return 0;
+  });
+})();
+
+// ---- タイヤとホイール ----
+const tyreGeo = (() => {
+  const R = CAR.wheelR / U, w = 0.235 / 2, rim = 0.235;
+  const prof = [[rim, -w * 0.98], [R - 0.035, -w], [R - 0.008, -w * 0.85], [R, -w * 0.55], [R, w * 0.55], [R - 0.008, w * 0.85], [R - 0.035, w], [rim, w * 0.98]]
+    .map(([r, y]) => new THREE.Vector2(r * U, y * U));
+  const g = new THREE.LatheGeometry(prof, 14);
+  g.rotateX(Math.PI / 2); // 回転軸を z に
+  return g;
+})();
+const rimBarrelGeo = new THREE.CylinderGeometry(0.235 * U, 0.235 * U, 0.22 * U, 28, 1, true); rimBarrelGeo.rotateX(Math.PI / 2);
+const rimLipGeo = new THREE.RingGeometry(0.205 * U, 0.236 * U, 32);
+const spokeGeo2 = (() => { const g = new THREE.BoxGeometry(0.17 * U, 0.032 * U, 0.03 * U); g.translate(0.115 * U, 0, 0); return g; })();
+const hubGeo = new THREE.CylinderGeometry(0.06 * U, 0.065 * U, 0.04 * U, 16); hubGeo.rotateX(Math.PI / 2);
+const discGeo = new THREE.CylinderGeometry(0.17 * U, 0.17 * U, 0.028 * U, 28); discGeo.rotateX(Math.PI / 2);
+const caliperGeo = new THREE.BoxGeometry(0.1 * U, 0.07 * U, 0.06 * U);
+
+const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9, side: THREE.DoubleSide });
+const rimMat = new THREE.MeshStandardMaterial({ color: 0xb9bec4, metalness: 1, roughness: 0.28, side: THREE.DoubleSide });
+const rimDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a2d31, metalness: 0.6, roughness: 0.5, side: THREE.DoubleSide });
+const discMat = new THREE.MeshStandardMaterial({ color: 0x777b80, metalness: 0.8, roughness: 0.45 });
+const caliperMat = new THREE.MeshStandardMaterial({ color: 0xc81e1e, roughness: 0.4 });
+
+function makeWheel(outward) {
+  // outward：+1 なら +z 側が外側。見た目のグループを z 方向に反転して左右を作る
+  const spin = new THREE.Group();
+  const vis = new THREE.Group();
+  vis.scale.z = outward;
+  spin.add(vis);
+  const add = (geo, mat, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.z = z; m.castShadow = true; vis.add(m); return m; };
+  add(tyreGeo, tyreMat);
+  add(rimBarrelGeo, rimDarkMat);
+  add(rimLipGeo, rimMat, 0.1 * U);
+  for (let k = 0; k < 10; k++) {
+    const s = add(spokeGeo2, rimMat, 0.085 * U);
+    s.rotation.z = (k / 10) * Math.PI * 2;
+    s.rotation.y = -0.12; // 外側へ少し反らせる
+  }
+  add(hubGeo, rimMat, 0.085 * U);
+  add(discGeo, discMat, 0.0);
+  return spin;
+}
+
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0b1016, roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.02, envMapIntensity: 1.6 });
+const blackMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 });
+const trimMat = new THREE.MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.35, metalness: 0.3 });
+const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, metalness: 1, roughness: 0.15 });
+const lightMat = new THREE.MeshPhysicalMaterial({ color: 0xcfd6de, emissive: 0xdfe8ff, emissiveIntensity: 0.35, metalness: 0.6, roughness: 0.05, clearcoat: 1 });
+const tailMat = new THREE.MeshPhysicalMaterial({ color: 0x5a0000, emissive: 0xff1010, emissiveIntensity: 0.45, roughness: 0.1, clearcoat: 1 });
+const brakeLitMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 1.6 });
+const sphereGeo = new THREE.SphereGeometry(1, 20, 12);
+const plateTex = canvasTexture(256, 56, (g, w, h) => {
+  g.fillStyle = '#f4f4f0'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#333'; g.lineWidth = 3; g.strokeRect(2, 2, w - 4, h - 4);
+  g.fillStyle = '#222'; g.font = 'bold 36px "DotGothic16", ui-monospace, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('TC · 01', w / 2, h / 2 + 2);
+}, false);
+const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.5 });
 
 // 車の下の接地影（ぼかした楕円）
 const contactTex = canvasTexture(128, 64, (g, w, h) => {
   const grad = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
   grad.addColorStop(0, 'rgba(0,0,0,.9)'); grad.addColorStop(0.6, 'rgba(0,0,0,.5)'); grad.addColorStop(1, 'rgba(0,0,0,0)');
-  g.save(); g.scale(1, h / w * 1.0); g.fillStyle = grad; g.fillRect(0, 0, w, w); g.restore();
+  g.save(); g.scale(1, h / w); g.fillStyle = grad; g.fillRect(0, 0, w, w); g.restore();
 }, false);
 
 function makeCarMesh(color) {
+  const S = CAR_SHAPE;
   const root = new THREE.Group();     // 位置・向き
   const body = new THREE.Group();     // 傾き（ロール・ピッチ）
   root.add(body);
-  const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.4, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.7 });
-  const add = (geo, mat, x, y, z) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z); m.castShadow = true;
-    body.add(m);
+  const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.38, metalness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 0.8 });
+  const mesh = (geo, mat) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; body.add(m); return m; };
+  const blob = (mat, x, y, z, sx, sy, sz, ry = 0, rz = 0) => { // 楕円体のパーツ（ライト・ミラーなど）
+    const m = mesh(sphereGeo, mat);
+    m.position.set(x * U, y * U, z * U); m.scale.set(sx * U, sy * U, sz * U);
+    m.rotation.set(0, ry, rz);
     return m;
   };
-  add(bodyGeo, paint, 0, 0, 0);
-  add(cabinGeo, glassMat, 0, 0, 0);
-  add(new THREE.BoxGeometry(0.85 * U, 0.04 * U, CAR.width - 0.6 * U), paint, -0.6 * U, 1.29 * U, 0); // ルーフ
-  add(new THREE.BoxGeometry(0.15 * U, 0.22 * U, CAR.width - 0.4 * U), blackMat, 2.33 * U, 0.38 * U, 0); // フロント下部
-  add(new THREE.BoxGeometry(0.15 * U, 0.2 * U, CAR.width - 0.4 * U), blackMat, -2.37 * U, 0.36 * U, 0); // ディフューザー
-  for (const z of [-1, 1]) {
-    add(new THREE.BoxGeometry(0.12 * U, 0.12 * U, 0.42 * U), lightMat, 2.3 * U, 0.62 * U, z * 0.62 * U);
-    add(new THREE.BoxGeometry(0.1 * U, 0.12 * U, 0.5 * U), tailMat, -2.4 * U, 0.72 * U, z * 0.6 * U);
-    add(new THREE.BoxGeometry(0.25 * U, 0.08 * U, 0.06 * U), paint, 0.55 * U, 0.95 * U, z * (CAR.width / 2 + 0.05 * U)); // ミラー
+  const box = (mat, x, y, z, sx, sy, sz) => {
+    const m = mesh(new THREE.BoxGeometry(sx * U, sy * U, sz * U), mat);
+    m.position.set(x * U, y * U, z * U);
+    return m;
+  };
+
+  mesh(carBodyGeo, paint);
+  mesh(carCabinGeo, [glassMat, paint]);
+
+  for (const s of [-1, 1]) {
+    // ヘッドライト（車体の角に沿って少し斜め）
+    const hx = 1.97, hz = s * (S.width(hx) / 2 - 0.2);
+    blob(trimMat, hx - 0.01, S.belt(hx) - 0.065, hz, 0.21, 0.05, 0.19, s * 0.35);
+    blob(lightMat, hx + 0.01, S.belt(hx) - 0.06, hz, 0.19, 0.035, 0.16, s * 0.35);
+    // テールランプ
+    const tx = -2.13, tz = s * (S.width(tx) / 2 - 0.2);
+    blob(tailMat, tx, S.belt(tx) - 0.07, tz, 0.08, 0.05, 0.22, -s * 0.25);
+    // ドアミラー
+    const mx = 0.5, mz = s * (S.width(mx) / 2 + 0.05);
+    blob(paint, mx, 0.98, mz, 0.09, 0.05, 0.075);
+    box(trimMat, mx - 0.02, 0.95, mz - s * 0.06, 0.05, 0.03, 0.05);
+    // サイドスカート
+    box(trimMat, 0, 0.21, s * (S.width(0) / 2 - 0.04), 1.7, 0.05, 0.05);
+    // マフラー
+    const ex = mesh(new THREE.CylinderGeometry(0.045 * U, 0.045 * U, 0.12 * U, 14, 1, true), chromeMat);
+    ex.rotation.z = Math.PI / 2; ex.position.set(-2.2 * U, 0.27 * U, s * 0.45 * U);
   }
-  const brakeLights = [-1, 1].map((z) => {
-    const m = add(new THREE.BoxGeometry(0.11 * U, 0.12 * U, 0.5 * U), brakeLitMat, -2.41 * U, 0.72 * U, z * 0.6 * U);
+  const brakeLights = [-1, 1].map((s) => {
+    const tx = -2.14, tz = s * (S.width(tx) / 2 - 0.2);
+    const m = blob(brakeLitMat, tx, S.belt(tx) - 0.07, tz, 0.081, 0.051, 0.221, -s * 0.25);
     m.visible = false; m.castShadow = false;
     return m;
   });
-  add(new THREE.BoxGeometry(0.3 * U, 0.04 * U, CAR.width - 0.3 * U), paint, -2.05 * U, 0.98 * U, 0); // リアスポイラー
+  // フロントグリル・エアインテーク
+  blob(trimMat, 2.12, 0.42, 0, 0.12, 0.09, 0.42);
+  blob(trimMat, 2.0, 0.3, 0, 0.18, 0.05, 0.6);
+  // リア：ディフューザー・ナンバープレート・トランクのスポイラーリップ
+  box(trimMat, -2.05, 0.24, 0, 0.35, 0.06, 1.1);
+  const plate = mesh(new THREE.PlaneGeometry(0.5 * U, 0.11 * U), plateMat);
+  plate.position.set(-2.262 * U, 0.52 * U, 0); plate.rotation.y = -Math.PI / 2;
+  box(paint, -2.08, S.belt(-2.08) + 0.015, 0, 0.12, 0.025, S.width(-2.08) * 0.85);
 
+  // タイヤ（前輪はハンドルで向きが変わる）。キャリパーは回転しない
   const wheels = [], steerPivots = [];
   const wx = CAR.wheelbase / 2, wz = CAR.track / 2;
   for (const [x, z, front] of [[wx, -wz, true], [wx, wz, true], [-wx, -wz, false], [-wx, wz, false]]) {
+    const out = z > 0 ? 1 : -1;
     const pivot = new THREE.Group();
     pivot.position.set(x, CAR.wheelR, z);
     root.add(pivot);
-    const w = new THREE.Mesh(wheelGeo, tyreMat);
-    w.castShadow = true;
-    w.add(new THREE.Mesh(rimGeo, rimMat));
-    for (let k = 0; k < 5; k++) { // スポーク（回転が見えるように）
-      const sp = new THREE.Mesh(spokeGeo, blackMat);
-      sp.rotation.z = (k / 5) * Math.PI;
-      w.add(sp);
-    }
+    const w = makeWheel(out);
     pivot.add(w);
+    const cal = new THREE.Mesh(caliperGeo, caliperMat);
+    cal.position.set(-0.12 * U, 0.08 * U, out * 0.03 * U);
+    cal.rotation.z = 0.6;
+    pivot.add(cal);
     wheels.push(w);
     if (front) steerPivots.push(pivot);
   }
-  // 車の下の接地影
   const contact = new THREE.Mesh(new THREE.PlaneGeometry(CAR.length * 1.25, CAR.width * 1.5),
     new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, opacity: 0.6, depthWrite: false }));
   contact.rotation.x = -Math.PI / 2; contact.position.y = 0.4;
@@ -1186,7 +1430,7 @@ function makeCarMesh(color) {
 
 const carMeshes = new Map();
 function syncCarMeshes() {
-  for (const car of game.cars) if (!carMeshes.has(car.id)) carMeshes.set(car.id, makeCarMesh(car.color));
+  for (const car of game.cars) if (!carMeshes.has(car.id)) { const m = makeCarMesh(car.color); retroize(m.root); carMeshes.set(car.id, m); }
 }
 
 function updateCarMesh(car, dt) {
@@ -1342,7 +1586,7 @@ function drawTacho(cx, cy, r, p) {
   ctx.strokeStyle = '#e63946';
   ctx.beginPath(); ctx.arc(cx, cy, r, a0 + (a1 - a0) * 7000 / maxRpm, a1); ctx.stroke();
   ctx.fillStyle = 'rgba(255,255,255,.7)';
-  ctx.font = '10px system-ui, sans-serif';
+  ctx.font = '10px "DotGothic16", system-ui, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (let k = 0; k <= 8; k++) {
     const ang = a0 + (a1 - a0) * (k * 1000) / maxRpm;
@@ -1352,11 +1596,11 @@ function drawTacho(cx, cy, r, p) {
   ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(na) * (r - 4), cy + Math.sin(na) * (r - 4)); ctx.stroke();
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold italic 30px system-ui, sans-serif';
+  ctx.font = 'bold 30px "DotGothic16", system-ui, sans-serif';
   ctx.fillText(Math.round(p.speed * 0.36), cx, cy + r * 0.45);
-  ctx.font = 'bold 10px system-ui, sans-serif';
+  ctx.font = 'bold 10px "DotGothic16", system-ui, sans-serif';
   ctx.fillText('km/h', cx, cy + r * 0.78);
-  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.font = 'bold 18px "DotGothic16", system-ui, sans-serif';
   ctx.fillStyle = '#ffd23f';
   ctx.fillText(p.gear === 0 ? 'R' : String(p.gear), cx, cy - r * 0.32);
   ctx.restore();
@@ -1371,11 +1615,11 @@ function drawHUD() {
   ctx.fillStyle = '#fff';
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
-  ctx.font = 'bold 34px system-ui, sans-serif';
+  ctx.font = 'bold 34px "DotGothic16", system-ui, sans-serif';
   ctx.fillText(`${rank}/${game.cars.length}`, 24, 20);
-  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.font = 'bold 18px "DotGothic16", system-ui, sans-serif';
   ctx.fillText(`LAP ${Math.max(1, Math.min(TOTAL_LAPS, p.lap))}/${TOTAL_LAPS}`, 130, 30);
-  ctx.font = '16px ui-monospace, monospace';
+  ctx.font = '16px "DotGothic16", ui-monospace, monospace';
   ctx.fillText(`TIME ${fmt(game.time)}`, 24, 66);
   const cur = p.lapStart != null && !p.finished ? game.time - p.lapStart : null;
   ctx.fillText(`LAP  ${fmt(cur)}`, 24, 86);
@@ -1385,26 +1629,26 @@ function drawHUD() {
   const r = 62;
   drawTacho(W - r - 26, (isTouch ? H - 110 : H - 20) - r - 10, r, p);
   ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-  ctx.font = '13px system-ui, sans-serif';
+  ctx.font = '13px "DotGothic16", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.75)';
-  if (!isTouch) ctx.fillText('C：カメラ切り替え', 16, H - 16);
+  if (!isTouch) ctx.fillText(`C：カメラ　P：画質（${gfxName}）`, 16, H - 16);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   if (p.offroad && game.state === 'race') {
-    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.font = 'bold 20px "DotGothic16", system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
     ctx.fillText(p.surface === 'gravel' ? 'グラベル！' : 'コースアウト！', W / 2, H * 0.22);
   }
   if (p.lap === TOTAL_LAPS && p.lapStart != null && game.time - p.lapStart < 2.5 && !p.finished) {
-    ctx.font = 'bold italic 56px system-ui, sans-serif';
+    ctx.font = 'bold 56px "DotGothic16", system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
     ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 6;
     ctx.strokeText('FINAL LAP', W / 2, H * 0.3);
     ctx.fillText('FINAL LAP', W / 2, H * 0.3);
   }
   if (game.state === 'countdown' || game.goFlash > 0) {
-    ctx.font = 'bold italic 120px system-ui, sans-serif';
+    ctx.font = 'bold 120px "DotGothic16", system-ui, sans-serif';
     const txt = game.state === 'countdown' ? String(Math.ceil(game.countdown)) : 'GO!';
     ctx.fillStyle = game.state === 'countdown' ? '#fff' : `rgba(255,210,63,${game.goFlash})`;
     ctx.strokeStyle = 'rgba(0,0,0,.6)';
@@ -1413,7 +1657,7 @@ function drawHUD() {
     ctx.fillText(txt, W / 2, H / 2);
   }
   if (p.finished && game.state === 'race') {
-    ctx.font = 'bold italic 80px system-ui, sans-serif';
+    ctx.font = 'bold 80px "DotGothic16", system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
     ctx.fillText('FINISH!', W / 2, H / 2);
   }
@@ -1430,7 +1674,7 @@ function render(dt) {
   sky.position.copy(camera.position);
   renderer.render(scene, camera);
 
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.setTransform(HUD_SCALE, 0, 0, HUD_SCALE, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (game.state !== 'title') drawMinimap();
   drawHUD();
@@ -1451,6 +1695,9 @@ function loop(now) {
   render(frame);
   requestAnimationFrame(loop);
 }
+
+retroize(scene);
+applyGfx();
 
 // タイトル画面の背景用にグリッドを並べておく
 (function preview() {
