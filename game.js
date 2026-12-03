@@ -1007,9 +1007,11 @@ const sound = {
 
   // ===== BGM：オリジナルのユーロビート風（155BPM・Am）をその場で合成 =====
   // レース開始（GO!）で頭から再生する
-  startBgm() {
+  // track：'race'（ユーロビート）または 'garage'（ガレージのファンキーなラウンジ曲）
+  startBgm(track = 'race') {
     if (!this.ctx) return;
     const ctx = this.ctx;
+    const song = track === 'garage' ? GARAGE_BGM : BGM;
     if (!this.echo) {
       // リード・アルペジオ用の付点 8 分ディレイ
       this.echo = ctx.createDelay(1);
@@ -1019,12 +1021,17 @@ const sound = {
       this.echo.connect(fb).connect(this.echo);
       this.echo.connect(wet).connect(this.bgmBus);
     }
+    this.echo.delayTime.setValueAtTime(60 / song.bpm * 0.75, ctx.currentTime);
     this.stopBgm();
+    this.track = track;
     this.step = 0;
     this.nextTime = ctx.currentTime + 0.03;
     const tick = () => {
       // 0.12 秒先までの 16 分音符を予約する
-      while (this.nextTime < ctx.currentTime + 0.12) { this.playStep(this.step, this.nextTime); this.nextTime += 60 / BGM.bpm / 4; this.step++; }
+      while (this.nextTime < ctx.currentTime + 0.12) {
+        if (track === 'garage') this.playGarageStep(this.step, this.nextTime); else this.playStep(this.step, this.nextTime);
+        this.nextTime += 60 / song.bpm / 4; this.step++;
+      }
     };
     tick();
     this.bgmTimer = setInterval(tick, 25);
@@ -1059,6 +1066,35 @@ const sound = {
         while (i + len < 8 && mel[i + len] === 0) len++;
         this.synth(t, n, sp * 2 * len * 0.92, 'sawtooth', 0.07, 3800, true, 6);
         this.synth(t, n, sp * 2 * len * 0.92, 'square', 0.05, 3800, true, -6);
+      }
+    }
+  },
+  // ガレージの曲：108BPM のシャッフル。エレピのコード、跳ねるベース、ビブラフォン風のメロディ
+  playGarageStep(step, t) {
+    const G = GARAGE_BGM;
+    const s = step % 16, bar = Math.floor(step / 16) % 16;
+    const ch = G.chords[G.prog[bar % 4]];
+    const sp = 60 / G.bpm / 4;
+    const sw = s % 4 === 2 ? sp * 0.33 : 0; // 裏拍を後ろにずらしてシャッフルにする
+    const tt = t + sw;
+    // ドラム：軽いキック、2・4 拍の柔らかいスネア、跳ねるハイハット
+    if (s === 0 || s === 8 || (s === 10 && bar % 2)) this.kick(tt);
+    if (s === 4 || s === 12) this.snare(tt, 0.4);
+    if (s % 2 === 0) this.hat(tt, s % 4 === 2 ? 0.05 : 0.025, s % 4 === 2 ? 0.07 : 0.04);
+    // ベース
+    const b = G.bass[s];
+    if (b != null) this.synth(tt, ch.root + b, sp * (b === 12 ? 0.8 : 1.6), 'triangle', 0.32, 900, false);
+    // エレピのコード
+    const hit = G.comp[s];
+    if (hit) for (const n of ch.notes) { this.synth(tt, n, sp * hit, 'triangle', 0.03, 2000, false, 5); this.synth(tt, n + 12, sp * hit, 'sine', 0.012, 3000, false, -5); }
+    // メロディ（後半 8 小節）
+    if (bar >= 8 && s % 2 === 0) {
+      const mel = G.melody[bar - 8], i = s / 2, n = mel[i];
+      if (n > 0) {
+        let len = 1;
+        while (i + len < 8 && mel[i + len] === 0) len++;
+        this.synth(tt, n, sp * 2 * len * 0.9, 'sine', 0.08, 4000, true);
+        this.synth(tt, n + 12, sp * 0.8, 'triangle', 0.02, 5000, true); // 叩いた瞬間のきらっとした音
       }
     }
   },
@@ -1118,6 +1154,29 @@ const BGM = {
     [81, 0, 0, 0, 0, 0, -1, -1],
   ],
 };
+// ガレージの曲（オリジナル）。Dm9 - G13 - Cmaj9 - A7 の繰り返し
+const GARAGE_BGM = {
+  bpm: 108,
+  chords: {
+    Dm9: { root: 38, notes: [53, 57, 60, 64] },
+    G13: { root: 43, notes: [53, 57, 59, 64] },
+    Cmaj9: { root: 36, notes: [52, 55, 59, 62] },
+    A7: { root: 45, notes: [55, 61, 65] },
+  },
+  prog: ['Dm9', 'G13', 'Cmaj9', 'A7'],
+  bass: { 0: 0, 3: 12, 6: 0, 8: 7, 10: 12, 11: 10, 14: 7 }, // 16 分の位置 → ルートからの半音
+  comp: { 0: 3, 6: 1, 10: 1.5 },                               // エレピを鳴らす位置 → 長さ（16 分いくつ分）
+  melody: [
+    [-1, -1, 69, 72, 76, 0, 74, 72],
+    [71, 0, 0, 0, -1, 67, 69, 71],
+    [72, 0, 76, 0, 79, 0, 76, 74],
+    [73, 0, 0, 0, 76, 0, 73, -1],
+    [-1, 77, 0, 76, 74, 0, 72, 69],
+    [71, 0, 74, 0, 77, 0, 76, 74],
+    [76, 0, 0, 0, 79, 0, 83, 0],
+    [81, 0, 0, 0, -1, -1, -1, -1],
+  ],
+};
 function updateBgmButton() {
   const b = document.getElementById('bgm');
   if (b) b.textContent = sound.bgmOn ? '♪ BGM ON' : '♪ BGM OFF';
@@ -1131,9 +1190,9 @@ const KEYMAP = {
 };
 addEventListener('keydown', (e) => {
   if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); }
+  if (e.code === 'KeyM') sound.toggleBgm();
   if (garage.open) return;
   if (e.code === 'KeyR' && game.state !== 'title') startRace();
-  if (e.code === 'KeyM') sound.toggleBgm();
   if (e.code === 'KeyH' && !e.repeat) { if (!sound.ctx) sound.init(); samples.play('horn', { vol: 0.6 }); }
   if (e.code === 'Enter' && (game.state === 'title' || game.state === 'result')) startRace();
 });
@@ -2983,7 +3042,7 @@ function renderGarageList() {
 // ガレージの音：ドアの開け閉め、アイドリング（車種で変わる）、パーツ交換の音
 function garageIdle() {
   if (garage.idle) garage.idle.stop(0.4);
-  garage.idle = garage.open ? samples.play(playerModel === 'kodiak' ? 'truck_idle' : 'idle', { vol: 0.22, loop: true }) : null;
+  garage.idle = garage.open ? samples.play(playerModel === 'kodiak' ? 'truck_idle' : 'idle', { vol: 0.12, loop: true }) : null;
 }
 function garagePartSound(cat) {
   if (garage.fx) garage.fx.stop(0.2);
@@ -2996,6 +3055,7 @@ function openGarage() {
   if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
   samples.play('door_open', { vol: 0.6 });
   setTimeout(garageIdle, 500);
+  sound.startBgm('garage');
   garage.open = true;
   garage.prevStats = null;
   garageRebuild();
@@ -3008,6 +3068,7 @@ function closeGarage() {
   garage.open = false;
   samples.play('door_close', { vol: 0.6 });
   garageIdle();
+  sound.stopBgm();
   if (garage.fx) { garage.fx.stop(0.3); garage.fx = null; }
   gEl.classList.add('hidden');
   document.getElementById('overlay').classList.remove('hidden');
