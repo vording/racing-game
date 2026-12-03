@@ -1729,8 +1729,8 @@ function buildCabinGeo(S) {
 const carCabinGeo = buildCabinGeo(CAR_SHAPE);
 
 
-// ===== 画像からボディを作る（見た目だけ。性能は変わらない）=====
-// 真横から撮った車の画像の背景を取り除き、シルエットの上端から車体の形を、画像そのものから塗装を作る
+// ===== 画像からボディのデザイン（塗装）を作る。車の形と性能は変わらない =====
+// 真横から撮った車の画像の背景を取り除いて車の部分を切り出し、車体の側面に貼る
 const BODY_SAMPLES = 64;
 function analyzeCarImage(img) {
   const maxW = 512;
@@ -1811,37 +1811,9 @@ function analyzeCarImage(img) {
   let cx = 0, cw = 0;
   prof.forEach((v, k) => { const e = Math.max(0, v - maxTop * 0.7); cx += e * k; cw += e; });
   const facesLeft = cw > 0 && cx / cw > (BODY_SAMPLES - 1) / 2;
-  return { prof, maxTop, image: out.toDataURL('image/jpeg', 0.85), flip: facesLeft, shape: true };
+  return { image: out.toDataURL('image/jpeg', 0.85), flip: facesLeft };
 }
 
-// 読み取ったシルエットから車体の形（CAR_SHAPE と同じインターフェース）を作る
-function makeShapeFromProfile(body) {
-  if (!body || !body.shape) return CAR_SHAPE;
-  const P = body.flip ? [...body.prof].reverse() : body.prof; // P[0] が車の後ろ、P[末尾] が前
-  const L = CAR_SHAPE.halfLen;
-  const topAt = (x) => {
-    const f = Math.max(0, Math.min(1, (x + L) / (2 * L))) * (P.length - 1);
-    const i = Math.min(P.length - 2, Math.floor(f)), t = f - i;
-    return P[i] * (1 - t) + P[i + 1] * t;
-  };
-  const maxTop = body.maxTop;
-  const beltH = maxTop * 0.64;
-  const S = Object.create(CAR_SHAPE);
-  S.belt = (x) => Math.max(CAR_SHAPE.bottom(x) + 0.15, Math.min(topAt(x), beltH));
-  // キャビン：上端が胴体より高いところ
-  let front = -Infinity, rear = Infinity, rf = -Infinity, rr = Infinity;
-  for (let x = -L; x <= L; x += 0.05) {
-    if (topAt(x) > S.belt(x) + 0.06) { front = Math.max(front, x); rear = Math.min(rear, x); }
-    if (topAt(x) > maxTop - 0.08) { rf = Math.max(rf, x); rr = Math.min(rr, x); }
-  }
-  if (!(front > rear + 0.6)) { front = 0.66; rear = -1.9; rf = 0.08; rr = -1.15; } // キャビンが見つからないときは標準
-  front = Math.min(front, L - 0.3); rear = Math.max(rear, -L + 0.2);
-  rf = Math.min(Math.max(rf, rear + 0.2), front - 0.2); rr = Math.max(Math.min(rr, rf - 0.1), rear + 0.1);
-  S.cabin = { front, rear, roofFront: rf, roofRear: rr, roofH: maxTop,
-    sideFront: front - 0.24, sideRear: rear + 0.28, bPillar: (rf + rr) / 2 };
-  S.roof = (x) => Math.max(S.belt(x) + 0.02, topAt(x));
-  return S;
-}
 // 画像を貼るための UV：真横から投影（u = 前後、v = 高さ）
 function planarUV(geo, maxTop, flip) {
   const pos = geo.attributes.position, uv = new Float32Array(pos.count * 2);
@@ -1991,7 +1963,7 @@ const plateMat = new THREE.MeshLambertMaterial({ map: plateTex });
 function makeCarMesh(car, target = scene, onTexReady = null) {
   const parts = car.parts || DEFAULT_PARTS;
   const bodyImg = car.body || null;
-  const S = bodyImg ? makeShapeFromProfile(bodyImg) : CAR_SHAPE;
+  const S = CAR_SHAPE;
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -2014,10 +1986,9 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     return m;
   };
   // 車体とキャビン
-  let bodyGeo = S === CAR_SHAPE ? carBodyGeo : buildBodyGeo(S);
-  let cabinGeo = S === CAR_SHAPE ? carCabinGeo : buildCabinGeo(S);
+  let bodyGeo = carBodyGeo, cabinGeo = carCabinGeo;
   if (bodyImg) {
-    // 画像を真横から貼る。ガラス部分も画像の窓を使う
+    // 画像を真横から車体に貼る（窓はガラスのまま）
     const imgMat = new THREE.MeshPhongMaterial({
       map: bodyImageTexture(bodyImg, onTexReady), specular: 0x666666, shininess: 50,
       envMap: reflTex, combine: THREE.MixOperation, reflectivity: GFX_MODES[gfxName].shine * 0.6,
@@ -2028,7 +1999,7 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     bodyGeo = planarUV(bodyGeo.clone(), maxTop, bodyImg.flip);
     cabinGeo = planarUV(cabinGeo.clone(), maxTop, bodyImg.flip);
     mesh(bodyGeo, imgMat);
-    mesh(cabinGeo, [imgMat, imgMat]);
+    mesh(cabinGeo, [glassMat, imgMat]);
   } else {
     mesh(bodyGeo, paint);
     mesh(cabinGeo, [glassMat, paint]);
@@ -2461,13 +2432,12 @@ function renderGarageList() {
   if (garage.tab === 'image') {
     const b = playerBody;
     list.innerHTML = `
-      <p class="gnote">真横から撮った車の画像を選ぶと、シルエットから車体の形を読み取り、画像をそのまま塗装として貼ります（見た目だけで、性能は変わりません）。背景が単色か透明だときれいに読み取れます。</p>
+      <p class="gnote">真横から撮った車の画像を選ぶと、車の部分を切り出して車体のデザイン（塗装）として貼ります。車の形と性能は変わりません。背景が単色か透明だときれいに切り出せます。</p>
       <div class="gbtns">
         <button id="gpick">画像を選ぶ</button>
         <button id="gflip" ${b ? '' : 'disabled'}>前後を反転</button>
         <button id="greset" ${b ? '' : 'disabled'}>標準に戻す</button>
       </div>
-      <label class="gcheck"><input type="checkbox" id="gshape" ${!b || b.shape ? 'checked' : ''} ${b ? '' : 'disabled'}> 形も読み取る（オフにすると塗装だけ）</label>
       ${b ? `<img class="gprev" src="${b.image}" alt="読み取った画像">` : ''}
       <p class="gmsg" id="gmsg"></p>`;
     return;
@@ -2513,9 +2483,6 @@ document.getElementById('glist').addEventListener('click', (e) => {
   } else if (t.id === 'gpick') gFile.click();
   else if (t.id === 'gflip' && playerBody) { playerBody.flip = !playerBody.flip; savePlayerBody(); garageRebuild(); }
   else if (t.id === 'greset') { playerBody = null; savePlayerBody(); garageRebuild(); renderGarageList(); }
-});
-document.getElementById('glist').addEventListener('change', (e) => {
-  if (e.target.id === 'gshape' && playerBody) { playerBody.shape = e.target.checked; savePlayerBody(); garageRebuild(); }
 });
 gFile.addEventListener('change', () => {
   const f = gFile.files[0]; if (!f) return;
