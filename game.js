@@ -677,6 +677,30 @@ function fmt(t) {
 }
 
 // ===== 更新 =====
+// コースアウトが続いたら、その地点のコース上へ自動で戻す
+const RESPAWN_DELAY = 3;
+function respawnOnTrack(car) {
+  const i = car.idx, p = track.pts[i], a = track.tangents[i];
+  const rx = -Math.sin(a), ry = Math.cos(a);
+  const side = Math.sign(car.lat) || 1;
+  // 出た側の路肩から順に、ほかの車と重ならない位置を探す
+  let lat = side * ROAD_HALF * 0.55;
+  for (const cand of [0.55, 0, -0.55].map((k) => side * ROAD_HALF * k)) {
+    const x = p[0] + rx * cand, y = p[1] + ry * cand;
+    if (game.cars.every((o) => o === car || Math.hypot(o.x - x, o.y - y) > CAR.length * 1.6)) { lat = cand; break; }
+  }
+  const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+  const v = Math.max(0, Math.min(car.vx * fx + car.vy * fy, 40 / 3.6 * U)); // 復帰後は最大 40km/h
+  car.x = p[0] + rx * lat; car.y = p[1] + ry * lat;
+  car.angle = a;
+  car.vx = Math.cos(a) * v; car.vy = Math.sin(a) * v;
+  car.steer = 0; car.yaw = 0; car.slip = 0; car.lat = lat;
+  car.surface = 'asphalt'; car.offroad = false; car.offTime = 0;
+  car.lastSkid = null;
+  car.respawnFlash = 1;
+  if (car.isPlayer) game.camSnap = true;
+}
+
 function update(dt) {
   if (game.state === 'countdown') {
     game.countdown -= dt;
@@ -697,12 +721,17 @@ function update(dt) {
   }
   collideCars(game.cars);
   for (const car of game.cars) collideObstacles(car);
+  if (racing) for (const car of game.cars) {
+    car.offTime = car.offroad && !car.finished ? (car.offTime || 0) + dt : 0;
+    if (car.offTime >= RESPAWN_DELAY) respawnOnTrack(car);
+  }
 
   if (game.state === 'race' && p.finished) {
     game.resultDelay = (game.resultDelay ?? 1.5) - dt;
     if (game.resultDelay <= 0) { game.resultDelay = null; finishRace(); }
   }
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
+  for (const car of game.cars) if (car.respawnFlash) car.respawnFlash = Math.max(0, car.respawnFlash - dt * 3);
   if (game.state === 'race' || game.state === 'countdown') sound.engine(p);
 }
 
@@ -1649,10 +1678,12 @@ function updateCamera(dt) {
   // 車の向きと進行方向の中間を向く（ドリフト中に車の横が見える）
   const velA = spd > 3 * U ? Math.atan2(p.vy, p.vx) : p.angle;
   const aimA = p.angle + angleDiff(velA, p.angle) * 0.5;
+  if (game.camSnap) game.camAngle = p.angle;
   game.camAngle += angleDiff(aimA, game.camAngle) * (1 - Math.exp(-5 * dt));
   const ca = game.camAngle, fx = Math.cos(ca), fy = Math.sin(ca);
   const mode = CAM_MODES[game.camMode];
   let dist, height, ahead, lookH, snap = 1 - Math.exp(-12 * dt);
+  if (game.camSnap) { game.camSnap = false; game.camAngle = p.angle; snap = 1; } // 復帰直後はカメラも一瞬で戻す
   if (mode === 'chase') { dist = 6.2 * U + spd * 0.004; height = 2.1 * U; ahead = 6 * U; lookH = 1.0 * U; }
   else if (mode === 'far') { dist = 13 * U + spd * 0.008; height = 5 * U; ahead = 8 * U; lookH = 0.5 * U; }
   else if (mode === 'hood') { dist = -0.6 * U; height = 1.15 * U; ahead = 30 * U; lookH = 0.9 * U; snap = 1; }
@@ -1773,6 +1804,13 @@ function drawHUD() {
     ctx.font = 'bold 20px "DotGothic16", system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
     ctx.fillText(p.surface === 'gravel' ? 'グラベル！' : 'コースアウト！', W / 2, H * 0.22);
+    ctx.font = '16px "DotGothic16", system-ui, sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`コース復帰まで ${Math.max(0, RESPAWN_DELAY - (p.offTime || 0)).toFixed(1)}`, W / 2, H * 0.22 + 26);
+  }
+  if (p.respawnFlash > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${p.respawnFlash * 0.6})`;
+    ctx.fillRect(0, 0, W, H);
   }
   if (p.lap === TOTAL_LAPS && p.lapStart != null && game.time - p.lapStart < 2.5 && !p.finished) {
     ctx.font = 'bold 56px "DotGothic16", system-ui, sans-serif';
