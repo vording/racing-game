@@ -6,11 +6,28 @@
 const U = 10;                  // 1m あたりの単位数
 const G = 9.81 * U;            // 重力加速度
 const TOTAL_LAPS = 3;
-const ROAD_HALF = 7.5 * U;     // 道幅 15m
-const KERB_W = 1.2 * U;        // 縁石の幅
-const RAIL_OFF = ROAD_HALF + 17 * U; // ガードレールまでの距離（コース中心から）
-const GRAVEL_W = 11 * U;       // グラベル（砂利）ゾーンの幅
-const SAMPLE_SPACING = 1 * U;  // 中心線のサンプル間隔 1m
+
+// ===== コースと時間帯（タイトル画面で選ぶ。選び直すとページを読み込み直して作り直す）=====
+// poly は [x, y, 角の半径] の折れ線（m）。角は円弧で丸める
+const COURSES = {
+  circuit: { name: 'TURBO CIRCUIT', ja: 'サーキット', desc: '山あいの本格サーキット。広い道幅とグラベル', roadHalf: 7.5, railGap: 17, gravel: true, theme: 'circuit' },
+  town: { name: 'PORTO VECCHIO', ja: '市街地', desc: '港町の狭い路地。壁が近く、直角コーナーが続く', roadHalf: 5.5, railGap: 3, gravel: false, theme: 'town',
+    poly: [[200, 0], [420, 0, 22], [420, 180, 18], [300, 180, 18], [300, 320, 18], [520, 320, 22], [520, 520, 25], [120, 520, 22], [120, 300, 18], [-60, 300, 20], [-60, 60, 30], [0, 0, 25]] },
+  city: { name: 'NEO METRO', ja: '都会', desc: '高層ビルの谷間を抜ける広い大通り。長い直線で最高速勝負', roadHalf: 8, railGap: 3.5, gravel: false, theme: 'city',
+    poly: [[240, 0], [800, 0, 70], [800, 400, 55], [610, 400, 35], [610, 640, 50], [160, 640, 70], [160, 340, 35], [0, 340, 40], [0, 0, 65]] },
+};
+const loadSetting = (k, def, ok) => { try { const v = localStorage.getItem(k); return ok(v) ? v : def; } catch (e) { return def; } };
+const COURSE_ID = loadSetting('turbo-course', 'circuit', (v) => !!COURSES[v]);
+const TIME_OF_DAY = loadSetting('turbo-time', 'day', (v) => v === 'day' || v === 'night');
+const NIGHT = TIME_OF_DAY === 'night';
+const COURSE = COURSES[COURSE_ID];
+const URBAN = COURSE.theme !== 'circuit';
+
+const ROAD_HALF = COURSE.roadHalf * U;          // 道幅の半分
+const KERB_W = 1.2 * U;                          // 縁石の幅
+const RAIL_OFF = ROAD_HALF + COURSE.railGap * U; // ガードレール（市街地は壁）までの距離（コース中心から）
+const GRAVEL_W = 11 * U;                         // グラベル（砂利）ゾーンの幅
+const SAMPLE_SPACING = 1 * U;                    // 中心線のサンプル間隔 1m
 const TRACK_SCALE = 3.4;
 
 // 車の寸法（一般的なスポーツカー相当）
@@ -25,6 +42,39 @@ const CONTROL_POINTS = [
   [2550, 1300], [2700, 1650], [2400, 1900], [1500, 1850], [1100, 1600], [800, 1900],
   [500, 1900], [400, 1650],
 ].map(([x, y]) => [x * TRACK_SCALE, y * TRACK_SCALE]);
+
+// 折れ線の角を半径 r の円弧で丸め、直線は細かく区切る（スプラインで通しても形が崩れないように）
+function filletPath(poly) {
+  const n = poly.length, out = [];
+  const P = poly.map(([x, y, r]) => ({ x: x * U, y: y * U, r: (r || 0) * U }));
+  for (let i = 0; i < n; i++) {
+    const a = P[(i - 1 + n) % n], p = P[i], b = P[(i + 1) % n];
+    if (!p.r) { out.push([p.x, p.y]); continue; }
+    let d1x = p.x - a.x, d1y = p.y - a.y, d2x = b.x - p.x, d2y = b.y - p.y;
+    const l1 = Math.hypot(d1x, d1y), l2 = Math.hypot(d2x, d2y);
+    d1x /= l1; d1y /= l1; d2x /= l2; d2y /= l2;
+    const th = Math.acos(Math.max(-1, Math.min(1, d1x * d2x + d1y * d2y)));
+    const cross = Math.sign(d1x * d2y - d1y * d2x) || 1;
+    const t = p.r * Math.tan(th / 2);
+    const ax = p.x - d1x * t, ay = p.y - d1y * t;
+    const cx = ax - d1y * p.r * cross, cy = ay + d1x * p.r * cross;
+    const a0 = Math.atan2(ay - cy, ax - cx);
+    const steps = Math.max(3, Math.ceil(th * p.r / (4 * U)));
+    for (let k = 0; k <= steps; k++) {
+      const ang = a0 + cross * th * k / steps;
+      out.push([cx + Math.cos(ang) * p.r, cy + Math.sin(ang) * p.r]);
+    }
+  }
+  // 長い直線に中間点を入れる
+  const dense = [];
+  for (let i = 0; i < out.length; i++) {
+    const a = out[i], b = out[(i + 1) % out.length];
+    dense.push(a);
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]), k = Math.floor(len / (25 * U));
+    for (let j = 1; j < k; j++) dense.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]);
+  }
+  return dense;
+}
 
 // ===== コース生成 =====
 function catmull(p0, p1, p2, p3, t) {
@@ -115,7 +165,7 @@ function buildTrack(cp) {
   for (let i = 0; i < N; i++) if (Math.abs(curv[i]) > 1 / (120 * U)) for (let j = -12; j <= 12; j++) kerb[(i + j + N) % N] = true;
   // グラベル：半径 90m 未満のカーブの外側（-1:左, 1:右, 0:なし）
   const gravel = new Array(N).fill(0);
-  for (let i = 0; i < N; i++) if (Math.abs(curv[i]) > 1 / (90 * U)) {
+  if (COURSE.gravel) for (let i = 0; i < N; i++) if (Math.abs(curv[i]) > 1 / (90 * U)) {
     const side = curv[i] > 0 ? -1 : 1;
     for (let j = -20; j <= 35; j++) gravel[(i + j + N) % N] = side;
   }
@@ -169,7 +219,7 @@ function buildTrack(cp) {
   return track;
 }
 
-const track = buildTrack(CONTROL_POINTS);
+const track = buildTrack(COURSE.poly ? filletPath(COURSE.poly) : CONTROL_POINTS);
 
 function nearestIndex(x, y, hint) {
   const { pts, N } = track;
@@ -186,7 +236,7 @@ function nearestIndex(x, y, hint) {
 }
 
 // ===== 車 =====
-const COLORS = ['#d7263d', '#1e5bd8', '#1f9e57', '#f29e1d', '#7a3fb0', '#e9edf0'];
+const COLORS = ['#d7263d', '#1e5bd8', '#1f9e57', '#f29e1d', '#7a3fb0', '#0fb5c9'];
 const NAMES = ['あなた', 'ブルー', 'グリーン', 'オレンジ', 'パープル', 'ホワイト'];
 
 // 物理パラメータ（実車のスポーツカー程度：約 300 馬力 / 1300kg）
@@ -206,6 +256,7 @@ const SURFACES = {
   kerb: { mu: 0.95, drag: 0, rough: 0.6 },
   // 抵抗は主に速度に比例：速いと大きく減速するが、低速からは自力で抜け出せる
   grass: { mu: 0.7, drag: 0.5 * U, dragV: 0.2, rough: 0.4 },    // 最高 約 80km/h
+  sidewalk: { mu: 0.85, drag: 0.4 * U, dragV: 0.05, rough: 0.5 }, // 市街地の歩道（段差あり）
   gravel: { mu: 0.6, drag: 1 * U, dragV: 0.35, rough: 1 },      // 最高 約 35km/h
 };
 const GEAR_TOP_KMH = [62, 100, 138, 176, 214, 260];
@@ -310,9 +361,17 @@ const PARTS = {
     { id: 'straight', name: 'ストレート', desc: '高速域でパワーが出るが、低速トルクが落ちる。爆音とアフターファイア', mod: { low: 0.82, high: 1.1, loud: 2, pops: 1 } },
     { id: 'dual', name: 'デュアル 4 本出し', desc: '全域でパワーアップ。そのぶん重い', mod: { power: 1.07, mass: 1.04, loud: 1.3 } },
   ] },
+  light: { label: 'ライト', items: [ // 見た目だけ（夜のコースで路面を照らす色が変わる）
+    { id: 'halogen', name: 'ハロゲン', desc: '暖かみのある電球色。見た目だけで性能は変わらない', mod: {}, color: 0xffe2a8 },
+    { id: 'hid', name: 'HID', desc: '青白くシャープな光。見た目だけ', mod: {}, color: 0xdfeaff },
+    { id: 'yellow', name: 'イエロー', desc: 'ラリー風の黄色いライト。見た目だけ', mod: {}, color: 0xffc72e },
+    { id: 'blue', name: 'ブルー', desc: '青いライト。見た目だけ', mod: {}, color: 0x4f8cff },
+    { id: 'purple', name: 'パープル', desc: '紫のライト。見た目だけ', mod: {}, color: 0xb56bff },
+    { id: 'green', name: 'グリーン', desc: '緑のライト。見た目だけ', mod: {}, color: 0x4dff8a },
+  ] },
 };
 const PART_CATS = Object.keys(PARTS);
-const DEFAULT_PARTS = { tyre: 'sport', body: 'std', engine: 'std', muffler: 'std' };
+const DEFAULT_PARTS = { tyre: 'sport', body: 'std', engine: 'std', muffler: 'std', light: 'halogen' };
 const MUL_KEYS = ['grip', 'off', 'offDrag', 'roll', 'drag', 'mass', 'bump', 'power', 'low', 'high', 'loud'];
 function makeTune(parts, modelId = 'hayate') {
   const t = { grip: 1, off: 1, offDrag: 1, roll: 1, drag: 1, mass: 1, bump: 1, power: 1, low: 1, high: 1, loud: 1, tyreDragV: 0, down: 0, roughDrag: 0, turbo: 0, pops: 0, rev: 0, cyl: 4 };
@@ -433,7 +492,7 @@ function updateCar(car, dt, raceTime, frozen) {
   if (al <= ROAD_HALF) car.surface = 'asphalt';
   else if (al <= ROAD_HALF + KERB_W && track.kerb[car.idx]) car.surface = 'kerb';
   else if (track.gravel[car.idx] === side && al <= ROAD_HALF + KERB_W + GRAVEL_W) car.surface = 'gravel';
-  else car.surface = 'grass';
+  else car.surface = URBAN ? 'sidewalk' : 'grass';
   car.offroad = car.surface === 'grass' || car.surface === 'gravel';
 
   // ガードレール
@@ -937,7 +996,7 @@ const game = {
   cars: [], player: null, time: 0, countdown: 0, finishedCount: 0,
 };
 
-const BEST_KEY = 'turbo-best-lap-v2';
+const BEST_KEY = `turbo-best-lap-v2-${COURSE_ID}`;
 function loadBest() { try { return parseFloat(localStorage.getItem(BEST_KEY)) || null; } catch (e) { return null; } }
 function saveBest(t) { try { localStorage.setItem(BEST_KEY, String(t)); } catch (e) { /* 保存できない環境では無視 */ } }
 let bestLap = loadBest();
@@ -1095,22 +1154,24 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicD
 renderer.outputEncoding = THREE.sRGBEncoding;
 
 const scene = new THREE.Scene();
-const HORIZON = new THREE.Color('#c3d0db');
+const HORIZON = new THREE.Color(NIGHT ? '#0e1526' : '#c3d0db');
+const HORIZON_RGB = NIGHT ? '14,21,38' : '195,208,219';
 scene.fog = new THREE.Fog(HORIZON, 120 * U, 600 * U);
 scene.background = HORIZON;
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 6000 * U);
 
 const SUN_DIR = new THREE.Vector3(-0.35, 0.42, -0.84).normalize();
-scene.add(new THREE.HemisphereLight(0xe4eeff, 0x56663c, 0.95));
-const sun = new THREE.DirectionalLight(0xfff0d8, 1.0);
+// 夜は月明かりと街の明かりだけ（暗めの環境光＋青い月光）
+scene.add(NIGHT ? new THREE.HemisphereLight(0x5a6f9e, 0x15151c, COURSE.theme === 'circuit' ? 0.55 : 0.42) : new THREE.HemisphereLight(0xe4eeff, 0x56663c, 0.95));
+const sun = NIGHT ? new THREE.DirectionalLight(0x9fb4ff, 0.3) : new THREE.DirectionalLight(0xfff0d8, 1.0);
 sun.position.copy(SUN_DIR);
 scene.add(sun);
 
 // ---- 画質モード（PS1 / PS2 / HD）----
 const GFX_MODES = {
-  PS1: { lines: 288, hudLines: 0, snap: 1, affine: 0.85, colorLevels: 31, fog: [110, 600], nearest: true, flare: false, shine: 0.1 },
-  PS2: { lines: 540, hudLines: 0, snap: 0, affine: 0, colorLevels: 63, fog: [200, 1300], nearest: false, flare: true, shine: 0.32 },
-  HD: { lines: 0, hudLines: 0, snap: 0, affine: 0, colorLevels: 0, fog: [350, 2000], nearest: false, flare: true, shine: 0.32 },
+  PS1: { lines: 288, hudLines: 0, snap: 1, affine: 0.85, colorLevels: 31, fog: [110, 600], nearest: true, flare: false, shine: 0.05 },
+  PS2: { lines: 540, hudLines: 0, snap: 0, affine: 0, colorLevels: 63, fog: [200, 1300], nearest: false, flare: true, shine: 0.14 },
+  HD: { lines: 0, hudLines: 0, snap: 0, affine: 0, colorLevels: 0, fog: [350, 2000], nearest: false, flare: true, shine: 0.14 },
 };
 const GFX_ORDER = ['PS1', 'PS2', 'HD'];
 let gfxName = 'PS2';
@@ -1258,6 +1319,20 @@ const grassTex = canvasTexture(512, 512, (g, w, h) => {
   blotches(g, w, h, ['rgba(40,70,20,.25)', 'rgba(150,170,70,.18)', 'rgba(90,120,40,.2)'], 90, 15, 60);
 });
 grassTex.repeat.set(1 / (25 * U), 1 / (25 * U));
+// 市街地の地面（石畳 / コンクリート）と歩道
+const pavingTex = canvasTexture(256, 256, (g, w, h) => {
+  speckle(g, w, h, COURSE.theme === 'town' ? '#a89c88' : '#7d8186', 0.12, 12000, 2);
+  g.strokeStyle = 'rgba(0,0,0,.25)'; g.lineWidth = 2;
+  const s = COURSE.theme === 'town' ? 16 : 64;
+  for (let y = 0; y < h; y += s) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); for (let x = (y / s) % 2 ? s / 2 : 0; x < w; x += s) { g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + s); g.stroke(); } }
+});
+pavingTex.repeat.set(1 / (8 * U), 1 / (8 * U));
+const sidewalkTex = canvasTexture(128, 128, (g, w, h) => {
+  speckle(g, w, h, COURSE.theme === 'town' ? '#b9ae9b' : '#9a9ea3', 0.1, 4000, 2);
+  g.strokeStyle = 'rgba(0,0,0,.3)'; g.lineWidth = 2;
+  for (let y = 0; y < h; y += 32) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  g.fillStyle = '#d7d9db'; g.fillRect(0, 0, 10, h); // 縁石
+}, { scale: 0.5 });
 const gravelTex = canvasTexture(256, 256, (g, w, h) => {
   speckle(g, w, h, '#bfae8a', 0.35, 30000, 3);
   blotches(g, w, h, ['rgba(120,100,70,.15)'], 30, 8, 30);
@@ -1284,6 +1359,19 @@ const tyreWallTex = canvasTexture(128, 96, (g, w, h) => {
 
 // ---- 空（雲を描いたドーム）と遠景の山（書き割り）----
 const skyTex = canvasTexture(1024, 512, (g, w, h) => {
+  if (NIGHT) { // 夜空：星と月
+    const gr = g.createLinearGradient(0, 0, 0, h / 2);
+    gr.addColorStop(0, '#02040b'); gr.addColorStop(0.7, '#0b1430'); gr.addColorStop(1, '#1d2a4a');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h / 2);
+    g.fillStyle = '#0e1526'; g.fillRect(0, h / 2, w, h / 2);
+    for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(255,255,255,${rnd(0.15, 0.6)})`; const y = Math.pow(Math.random(), 1.5) * h * 0.42; g.fillRect(Math.random() * w, y, Math.random() < 0.1 ? 4 : 3, 3); }
+    const mx = w * 0.62, my = h * 0.22;
+    const glow = g.createRadialGradient(mx, my, 0, mx, my, 60); glow.addColorStop(0, 'rgba(220,230,255,.5)'); glow.addColorStop(1, 'rgba(220,230,255,0)');
+    g.fillStyle = glow; g.fillRect(mx - 60, my - 60, 120, 120);
+    g.fillStyle = '#f4f1e2'; g.beginPath(); g.arc(mx, my, 14, 0, 7); g.fill();
+    if (URBAN) { const city = g.createLinearGradient(0, h * 0.38, 0, h / 2); city.addColorStop(0, 'rgba(255,140,60,0)'); city.addColorStop(1, 'rgba(255,140,60,.25)'); g.fillStyle = city; g.fillRect(0, h * 0.38, w, h * 0.12); } // 街明かりで地平線が赤い
+    return;
+  }
   const gr = g.createLinearGradient(0, 0, 0, h / 2);
   gr.addColorStop(0, '#2c64b8'); gr.addColorStop(0.6, '#6f9fd8'); gr.addColorStop(1, '#c3d0db');
   g.fillStyle = gr; g.fillRect(0, 0, w, h / 2);
@@ -1317,14 +1405,29 @@ const mountainTex = canvasTexture(2048, 256, (g, w, h) => {
     }
     g.lineTo(w, h); g.closePath(); g.fill();
   };
-  ridge(h * 0.55, h * 0.5, '#9fb0c2', 1, 2);   // 遠くの山（青っぽい）
-  ridge(h * 0.4, h * 0.2, '#e9eef2', 1, 0);    // 雪（いちばん奥の山の頂を白く見せるため後で上書き）
-  ridge(h * 0.62, h * 0.46, '#93a6b9', 1.3, 2);
-  ridge(h * 0.78, h * 0.35, '#7d9077', 4, 3);  // 手前の山（緑がかった灰色）
-  ridge(h * 0.9, h * 0.15, '#62784f', 9, 4);   // 丘と林
-  for (let x = 0; x < w; x += 6) { g.fillStyle = 'rgba(45,70,40,.9)'; g.fillRect(x, h * 0.9 - rnd(4, 16), 5, 30); }
+  const C = NIGHT ? ['#1b2336', '#1b2336', '#182030', '#121a22', '#0e141a'] : ['#9fb0c2', '#e9eef2', '#93a6b9', '#7d9077', '#62784f'];
+  if (COURSE.theme === 'city') { // 都会：遠くの高層ビル群のシルエット
+    for (let layer = 0; layer < 3; layer++) {
+      const col = NIGHT ? ['#141b2b', '#10162a', '#0c1120'][layer] : ['#a9b6c6', '#93a2b5', '#7d8ea3'][layer];
+      for (let x = 0; x < w;) {
+        const bw = rnd(14, 40), bh = rnd(30, 150) * (1 - layer * 0.2) + layer * 10;
+        g.fillStyle = col; g.fillRect(x, h - bh - (2 - layer) * 8, bw, bh + 40);
+        if (NIGHT) for (let wy = h - bh; wy < h - 10; wy += 5) for (let wx = x + 2; wx < x + bw - 2; wx += 4) if (Math.random() < 0.3) { g.fillStyle = Math.random() < 0.7 ? 'rgba(255,214,140,.8)' : 'rgba(180,220,255,.8)'; g.fillRect(wx, wy, 2, 2); }
+        x += bw + rnd(0, 6);
+      }
+    }
+  } else {
+    ridge(h * 0.55, h * 0.5, C[0], 1, 2);   // 遠くの山（青っぽい）
+    ridge(h * 0.4, h * 0.2, C[1], 1, 0);    // 雪
+    ridge(h * 0.62, h * 0.46, C[2], 1.3, 2);
+    ridge(h * 0.78, h * 0.35, C[3], 4, 3);  // 手前の山
+    ridge(h * 0.9, h * 0.15, C[4], 9, 4);   // 丘と林
+    if (COURSE.theme === 'town') { // 港町：丘に建つ家並み
+      for (let x = 0; x < w; x += rnd(8, 16)) { const hh = rnd(8, 22); g.fillStyle = NIGHT ? '#1a1f2a' : ['#e8d8bc', '#d9a47c', '#f1e6d2', '#c98f6b'][(Math.random() * 4) | 0]; g.fillRect(x, h * 0.86 - hh, rnd(6, 12), hh + 30); if (NIGHT && Math.random() < 0.6) { g.fillStyle = 'rgba(255,200,120,.9)'; g.fillRect(x + 2, h * 0.86 - hh + 4, 2, 2); } }
+    } else for (let x = 0; x < w; x += 6) { g.fillStyle = NIGHT ? 'rgba(10,16,14,.95)' : 'rgba(45,70,40,.9)'; g.fillRect(x, h * 0.9 - rnd(4, 16), 5, 30); }
+  }
   const fade = g.createLinearGradient(0, h * 0.7, 0, h); // 足元はフォグの色に溶かす
-  fade.addColorStop(0, 'rgba(195,208,219,0)'); fade.addColorStop(1, 'rgba(195,208,219,1)');
+  fade.addColorStop(0, `rgba(${HORIZON_RGB},0)`); fade.addColorStop(1, `rgba(${HORIZON_RGB},1)`);
   g.fillStyle = fade; g.fillRect(0, h * 0.7, w, h * 0.3);
 }, { repeat: false, scale: 0.5 });
 mountainTex.wrapS = THREE.RepeatWrapping;
@@ -1341,7 +1444,7 @@ const center = { x: (track.bounds.minX + track.bounds.maxX) / 2, y: (track.bound
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position, uv = geo.attributes.uv;
   for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) + center.x, pos.getZ(i) + center.y);
-  const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: grassTex }));
+  const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: URBAN ? pavingTex : grassTex }));
   ground.position.set(center.x, -3, center.y);
   scene.add(ground);
 })();
@@ -1378,12 +1481,37 @@ makeStrip({ offA: -ROAD_HALF, offB: ROAD_HALF, y: 0.15, vLen: 15 * U, mat: new T
 const kerbMat = new THREE.MeshLambertMaterial(polyMat({ map: kerbTex, side: THREE.DoubleSide }));
 const gravelMat = new THREE.MeshLambertMaterial(polyMat({ map: gravelTex, side: THREE.DoubleSide }));
 for (const s of [-1, 1]) {
+  if (URBAN) { // 歩道（15cm 高い）と縁石の段差
+    makeStrip({ offA: s * ROAD_HALF, offB: s * RAIL_OFF, y: 1.5, vLen: 3.2 * U, mat: new THREE.MeshLambertMaterial({ map: sidewalkTex, side: THREE.DoubleSide }) });
+    makeStrip({ offA: s * ROAD_HALF, offB: s * ROAD_HALF, y: 0.1, yB: 1.5, vLen: 3.2 * U, mat: new THREE.MeshLambertMaterial({ color: 0xc9cdd1, side: THREE.DoubleSide }) });
+    continue;
+  }
   makeStrip({ offA: s * ROAD_HALF, offB: s * (ROAD_HALF + KERB_W), y: 0.25, yB: 0.6, vLen: 2 * U, mat: kerbMat, mask: (i) => track.kerb[i] });
   makeStrip({ offA: s * (ROAD_HALF + KERB_W * 0.6), offB: s * (ROAD_HALF + KERB_W + GRAVEL_W), y: 0.1, vLen: 25 * U, mat: gravelMat, mask: (i) => track.gravel[i] === s });
 }
 
 // ---- ガードレールとタイヤバリア ----
 (function barriers() {
+  if (URBAN) { // 市街地：広告入りのコンクリート壁
+    const wallTex = canvasTexture(512, 64, (g, w, h) => {
+      const ads = COURSE.theme === 'town'
+        ? [['#f4f1ea', '#1e3a8a', 'PORTO'], ['#c8202a', '#fff', 'VELOCITY'], ['#f4f1ea', '#c8202a', 'APEX'], ['#1e5bd8', '#fff', 'NOVA']]
+        : [['#2b2f36', '#ffd23f', 'NEO METRO'], ['#c8202a', '#fff', 'VELOCITY'], ['#d5d8dc', '#111', 'ZENITH'], ['#1f9e57', '#fff', 'GRIP+']];
+      ads.forEach(([bg, fg, t], i) => {
+        g.fillStyle = bg; g.fillRect(i * w / 4, 0, w / 4, h);
+        g.fillStyle = fg; g.font = 'bold 34px "DotGothic16", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(t, i * w / 4 + w / 8, h / 2 + 2);
+      });
+      g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, h - 8, w, 8);
+    }, { scale: 0.5 });
+    const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, side: THREE.DoubleSide });
+    const capMat = new THREE.MeshLambertMaterial({ color: 0xb9bec4, side: THREE.DoubleSide });
+    for (const s of [-1, 1]) {
+      makeStrip({ offA: s * RAIL_OFF, offB: s * RAIL_OFF, y: 1.5, yB: 11, vLen: 24 * U, mat: wallMat });
+      makeStrip({ offA: s * RAIL_OFF, offB: s * (RAIL_OFF + 0.4 * U), y: 11, vLen: 4 * U, mat: capMat });
+    }
+    return;
+  }
   const railMat = new THREE.MeshLambertMaterial({ map: railTex, side: THREE.DoubleSide });
   const posts = [];
   for (const s of [-1, 1]) {
@@ -1452,13 +1580,13 @@ const noTreeZones = [];
 
   // ゲート
   const metal = new THREE.MeshLambertMaterial({ color: 0x2e353f });
-  const span = ROAD_HALF + 4 * U;
+  const span = URBAN ? RAIL_OFF + 0.8 * U : ROAD_HALF + 4 * U;
   for (const s of [-1, 1]) placeBox(0, s * span, 0.8 * U, 8 * U, 0.8 * U, metal);
   const bannerTex = canvasTexture(1024, 96, (g, w, h) => {
     g.fillStyle = '#1b1f27'; g.fillRect(0, 0, w, h);
     g.fillStyle = '#c8202a'; g.fillRect(0, h - 12, w, 12);
     g.fillStyle = '#ffffff'; g.font = 'bold 64px "DotGothic16", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('TURBO CIRCUIT', w / 2, h / 2 - 4);
+    g.fillText(COURSE.name, w / 2, h / 2 - 4);
   }, { repeat: false, scale: 0.5 });
   const bMat = new THREE.MeshLambertMaterial({ map: bannerTex });
   const beam = placeBox(0, 0, 0.5 * U, 1.6 * U, span * 2 + 0.8 * U, [bMat, bMat, metal, metal, metal, metal], false);
@@ -1467,6 +1595,7 @@ const noTreeZones = [];
   const uvA = beam.geometry.attributes.uv;
   for (let i = 0; i < 8; i++) { const u = uvA.getX(i), v = uvA.getY(i); uvA.setXY(i, u, v); }
 
+  if (URBAN) return; // 市街地は観客席・ピットなし
   // 観客席（左側）：斜めの面に観客のテクスチャ
   const crowdTex = canvasTexture(512, 256, (g, w, h) => {
     g.fillStyle = '#8b9096'; g.fillRect(0, 0, w, h);
@@ -1547,6 +1676,7 @@ const noTreeZones = [];
 
 // ---- 看板 ----
 (function billboards() {
+  if (URBAN) return;
   const brands = [['APEX TYRES', '#ffd23f', '#111'], ['VELOCITY OIL', '#fff', '#c8202a'], ['NOVA MOTORS', '#fff', '#1e5bd8'], ['GRIP+', '#111', '#f29e1d'], ['ZENITH FUEL', '#fff', '#1f9e57']];
   const mats = brands.map(([t, fg, bg]) => new THREE.MeshLambertMaterial({
     map: canvasTexture(512, 128, (g, w, h) => {
@@ -1586,6 +1716,7 @@ const contactTex = canvasTexture(128, 64, (g, w, h) => {
   g.save(); g.scale(1, h / w); g.fillStyle = grad; g.fillRect(0, 0, w, w); g.restore();
 }, { repeat: false, scale: 0.5 });
 (function trees() {
+  if (URBAN) return;
   const conTex = canvasTexture(128, 256, (g, w, h) => {
     g.fillStyle = '#4a3220'; g.fillRect(w / 2 - 5, h - 50, 10, 50);
     for (let i = 0; i < 9; i++) { // 段になった針葉樹
@@ -1654,8 +1785,13 @@ const contactTex = canvasTexture(128, 64, (g, w, h) => {
 
 // ---- 映り込み用の環境テクスチャ（PS2 のレースゲーム風のテカリ）----
 const reflTex = canvasTexture(256, 128, (g, w, h) => {
+  if (NIGHT) { // 夜：暗い空に街灯の光の筋が映る
+    g.fillStyle = '#0a0f1c'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 16; i++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(255,190,110,.6)' : 'rgba(190,215,255,.5)'; g.fillRect(rnd(0, w), rnd(h * 0.2, h * 0.5), rnd(3, 14), rnd(2, 4)); }
+    return;
+  }
   const gr = g.createLinearGradient(0, 0, 0, h);
-  gr.addColorStop(0, '#3d74c4'); gr.addColorStop(0.42, '#a9c6e6'); gr.addColorStop(0.5, '#ffffff');
+  gr.addColorStop(0, '#2c5a9c'); gr.addColorStop(0.42, '#7f9fc4'); gr.addColorStop(0.5, '#d8e2ec');
   gr.addColorStop(0.52, '#6f7f6a'); gr.addColorStop(1, '#2b2f2a');
   g.fillStyle = gr; g.fillRect(0, 0, w, h);
   for (let i = 0; i < 12; i++) { g.fillStyle = 'rgba(255,255,255,.5)'; g.fillRect(rnd(0, w), rnd(h * 0.15, h * 0.4), rnd(10, 40), rnd(2, 5)); }
@@ -1998,8 +2134,42 @@ shinyMats.push([glassMat, 1.6]);
 const trimMat = new THREE.MeshLambertMaterial({ color: 0x15171a });
 const chromeMat = new THREE.MeshPhongMaterial({ color: 0xcccccc, envMap: reflTex, combine: THREE.MixOperation, reflectivity: 0.8 });
 const lightMat = new THREE.MeshPhongMaterial({ color: 0xd9e0e8, emissive: 0x9aa6b8, specular: 0xffffff, shininess: 100, envMap: reflTex, combine: THREE.MixOperation, reflectivity: 0.4 });
-const tailMat = new THREE.MeshPhongMaterial({ color: 0x7a0000, emissive: 0x500000, specular: 0xffffff, shininess: 100 });
+const tailMat = new THREE.MeshPhongMaterial({ color: 0x7a0000, emissive: NIGHT ? 0xb00000 : 0x500000, specular: 0xffffff, shininess: 100 });
 const brakeLitMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+// ヘッドライトの色（パーツ）。夜は光って見えるように強く発光させる
+const headMats = new Map();
+function lightColor(id) { return (PARTS.light.items.find((i) => i.id === id) || PARTS.light.items[0]).color; }
+function headMat(id) {
+  if (!headMats.has(id)) {
+    const c = new THREE.Color(lightColor(id));
+    const m = lightMat.clone();
+    m.emissive = NIGHT ? c.clone() : c.clone().lerp(new THREE.Color(0x9aa6b8), 0.55).multiplyScalar(0.9);
+    m.color = c.clone().lerp(new THREE.Color(0xffffff), 0.5);
+    headMats.set(id, m);
+  }
+  return headMats.get(id);
+}
+// 光のにじみ（スプライト）と路面を照らす光だまり（加算合成）
+const glowTex = canvasTexture(64, 64, (g, w, h) => {
+  const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+}, { repeat: false, scale: 1 });
+const beamTex = canvasTexture(128, 128, (g, w, h) => { // 車の前に扇形に広がる光
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const t = 1 - y / h, side = Math.abs(x / w - 0.5) * 2;
+    const spread = 0.25 + 0.75 * t;
+    const a = Math.max(0, 1 - side / spread) * Math.sin(Math.PI * Math.min(1, t * 1.15)) ** 0.8 * (1 - t * 0.35);
+    g.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`; g.fillRect(x, y, 1, 1);
+  }
+}, { repeat: false, scale: 1 });
+// 加算合成の光だまり（フォグを掛けると消えてしまうので掛けない）
+const addMat = (map, color, opacity) => { const m = new THREE.MeshBasicMaterial({ map, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }); m.userData.retro = true; return m; };
+const glowSprite = (color, opacity, sx, sy) => {
+  const m = new THREE.SpriteMaterial({ map: glowTex, color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity });
+  m.userData.retro = true;
+  const sp = new THREE.Sprite(m); sp.scale.set(sx, sy, 1); return sp;
+};
 const sphereGeo = new THREE.SphereGeometry(1, 10, 6);
 const plateTex = canvasTexture(256, 56, (g, w, h) => {
   g.fillStyle = '#f4f4f0'; g.fillRect(0, 0, w, h);
@@ -2008,6 +2178,187 @@ const plateTex = canvasTexture(256, 56, (g, w, h) => {
   g.fillText('TC · 01', w / 2, h / 2 + 2);
 }, { repeat: false, scale: 0.5 });
 const plateMat = new THREE.MeshLambertMaterial({ map: plateTex });
+
+// ---- 市街地・都会の街並み（建物）と街灯 ----
+// 建物は種類ごとに 1 つのジオメトリへまとめて描画を軽くする。夜は窓が光る
+(function cityscape() {
+  if (!URBAN) return;
+  const town = COURSE.theme === 'town';
+  // 壁のテクスチャ 1 枚 = 横 tw m × 縦 th m
+  const tw = town ? 12 : 16, th = town ? 9.6 : 28.8;
+  const cols = town ? 3 : 4, rows = town ? 3 : 8;
+  const lit = []; // 夜に光る窓（テクスチャと発光マップで同じ配置にする）
+  for (let i = 0; i < cols * rows; i++) lit.push(Math.random());
+  const facade = (base, style) => {
+    const W = 256, H = town ? 256 : 512;
+    const win = (g, fn) => {
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const cw = W / cols, ch = H / rows;
+        fn(g, c * cw, r * ch, cw, ch, lit[(r * cols + c + style * 5) % lit.length]);
+      }
+    };
+    const map = canvasTexture(W, H, (g, w, h) => {
+      speckle(g, w, h, base, town ? 0.12 : 0.05, 6000, 2);
+      win(g, (g, x, y, cw, ch, r) => {
+        if (town) { // 鎧戸つきの縦長窓とバルコニー
+          g.fillStyle = ['#2f5d3a', '#6b3a22', '#2a4c78', '#7b6a3a'][style % 4];
+          g.fillRect(x + cw * 0.2, y + ch * 0.18, cw * 0.14, ch * 0.62); g.fillRect(x + cw * 0.66, y + ch * 0.18, cw * 0.14, ch * 0.62);
+          g.fillStyle = '#20262c'; g.fillRect(x + cw * 0.34, y + ch * 0.18, cw * 0.32, ch * 0.62);
+          g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(x + cw * 0.36, y + ch * 0.2, cw * 0.08, ch * 0.4);
+          g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x + cw * 0.15, y + ch * 0.8, cw * 0.7, ch * 0.06);
+        } else if (style === 0) { // ガラスのカーテンウォール
+          const gr = g.createLinearGradient(x, y, x + cw, y + ch);
+          gr.addColorStop(0, '#2f4f73'); gr.addColorStop(0.5 + r * 0.3, '#86a9cc'); gr.addColorStop(1, '#2a4566');
+          g.fillStyle = gr; g.fillRect(x + 2, y + 3, cw - 4, ch - 8);
+        } else if (style === 1) { // コンクリートの横連窓
+          g.fillStyle = '#1d2733'; g.fillRect(x, y + ch * 0.3, cw, ch * 0.45);
+          g.fillStyle = 'rgba(160,190,220,.25)'; g.fillRect(x, y + ch * 0.32, cw * 0.4, ch * 0.12);
+        } else { // 黒いガラスの細い窓
+          g.fillStyle = '#101418'; g.fillRect(x + cw * 0.1, y + ch * 0.1, cw * 0.8, ch * 0.78);
+          g.fillStyle = 'rgba(120,140,160,.3)'; g.fillRect(x + cw * 0.12, y + ch * 0.12, cw * 0.2, ch * 0.7);
+        }
+      });
+    }, { scale: 0.5 });
+    if (!NIGHT) return { map };
+    const emissiveMap = canvasTexture(W, H, (g, w, h) => {
+      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+      win(g, (g, x, y, cw, ch, r) => {
+        if (r > (town ? 0.55 : 0.45)) return;
+        g.fillStyle = r < 0.12 ? '#b8d4ff' : r < 0.3 ? '#ffd9a0' : '#ffbe73';
+        if (town) g.fillRect(x + cw * 0.34, y + ch * 0.18, cw * 0.32, ch * 0.62);
+        else if (style === 1) g.fillRect(x, y + ch * 0.3, cw, ch * 0.45);
+        else g.fillRect(x + cw * 0.1, y + ch * 0.1, cw * 0.8, ch * 0.78);
+      });
+    }, { scale: 0.5 });
+    return { map, emissiveMap };
+  };
+  const variants = (town
+    ? [['#e9dcc0', 0], ['#d79b6f', 1], ['#f2e8d6', 2], ['#c9a46a', 3], ['#e3b7a0', 1]]
+    : [['#5d6c7c', 0], ['#a3a7ab', 1], ['#3a4148', 2], ['#8b97a3', 0], ['#c2b8a8', 1]]
+  ).map(([base, style]) => {
+    const t = facade(base, style);
+    const mat = new THREE.MeshLambertMaterial({ map: t.map });
+    if (NIGHT) { mat.emissive = new THREE.Color(0xffffff); mat.emissiveMap = t.emissiveMap; mat.color = new THREE.Color(0x8a93a6); }
+    return { mat, pos: [], nrm: [], uv: [], idx: [] };
+  });
+  const roof = { mat: new THREE.MeshLambertMaterial({ color: town ? 0xb4664a : 0x4b5057 }), pos: [], nrm: [], uv: [], idx: [] };
+  const quad = (b, ps, n, uvs) => {
+    const v0 = b.pos.length / 3;
+    for (const p of ps) b.pos.push(...p);
+    for (let i = 0; i < 4; i++) b.nrm.push(...n);
+    b.uv.push(...uvs);
+    b.idx.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
+  };
+  const placed = []; // 置いた建物（重なり判定用の回転した長方形）
+  const sep = (o, q) => {
+    for (const ax of [o.a, o.a + Math.PI / 2, q.a, q.a + Math.PI / 2]) {
+      const c = Math.cos(ax), s = Math.sin(ax);
+      const proj = (b) => Math.abs(Math.cos(b.a) * c + Math.sin(b.a) * s) * b.hw + Math.abs(-Math.sin(b.a) * c + Math.cos(b.a) * s) * b.hd;
+      if (Math.abs((o.x - q.x) * c + (o.y - q.y) * s) >= proj(o) + proj(q)) return true;
+    }
+    return false;
+  };
+  const hits = (o) => placed.some((q) => Math.hypot(o.x - q.x, o.y - q.y) < o.r + q.r && !sep(o, q));
+  const clearOfRoad = (o) => {
+    const c = Math.cos(o.a), s = Math.sin(o.a);
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+      const lx = o.hw * i / 2, ly = o.hd * j / 2;
+      if (track.clearance(o.x + lx * c - ly * s, o.y + lx * s + ly * c, null, 0).other < RAIL_OFF + 0.5 * U) return false;
+    }
+    return true;
+  };
+  const addBuilding = (o, h) => {
+    const b = variants[(Math.random() * variants.length) | 0];
+    const c = Math.cos(o.a), s = Math.sin(o.a);
+    const corner = (lx, ly) => [o.x + lx * c - ly * s, o.y + lx * s + ly * c];
+    const cs = [corner(-o.hw, -o.hd), corner(o.hw, -o.hd), corner(o.hw, o.hd), corner(-o.hw, o.hd)];
+    const y0 = -3, y1 = h * U;
+    for (let k = 0; k < 4; k++) {
+      const p = cs[k], q = cs[(k + 1) % 4];
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]) / U;
+      const nx = (q[1] - p[1]) / (len * U), nz = -(q[0] - p[0]) / (len * U);
+      const u1 = Math.round(len / (tw / cols)) * (1 / cols) || 1 / cols, v1 = h / th;
+      quad(b, [[p[0], y0, p[1]], [p[0], y1, p[1]], [q[0], y1, q[1]], [q[0], y0, q[1]]], [nx, 0, nz], [0, 0, 0, v1, u1, v1, u1, 0]);
+    }
+    quad(roof, cs.map((p) => [p[0], y1, p[1]]).reverse(), [0, 1, 0], [0, 0, 1, 0, 1, 1, 0, 1]);
+    placed.push(o);
+  };
+  // 道に沿って両側に建物を並べる（奥にもう 1〜2 列）
+  const rowsDef = town
+    ? [{ gap: 0.6, w: [7, 13], d: [8, 12], h: [7, 16], floor: 3.2 }, { gap: 13, w: [8, 14], d: [8, 12], h: [10, 19], floor: 3.2 }]
+    : [{ gap: 1.5, w: [16, 32], d: [16, 26], h: [22, 70], floor: 3.6 }, { gap: 30, w: [20, 36], d: [20, 32], h: [45, 150], floor: 3.6 }, { gap: 64, w: [24, 40], d: [24, 36], h: [60, 190], floor: 3.6 }];
+  for (const row of rowsDef) for (const side of [-1, 1]) {
+    let i = (Math.random() * 10) | 0;
+    while (i < track.N) {
+      const w = rnd(...row.w), d = rnd(...row.d);
+      const h = Math.max(2, Math.round(rnd(...row.h) / row.floor)) * row.floor;
+      const p = track.pts[i], a = track.tangents[i];
+      const off = (RAIL_OFF + row.gap * U + d * U / 2) * side;
+      const o = { x: p[0] - Math.sin(a) * off, y: p[1] + Math.cos(a) * off, a, hw: w * U / 2, hd: d * U / 2 };
+      o.r = Math.hypot(o.hw, o.hd);
+      if (clearOfRoad(o) && !hits(o)) addBuilding(o, h);
+      i += Math.round((w + (town ? 0.3 : rnd(2, 8))) * U / SAMPLE_SPACING);
+    }
+  }
+  for (const b of [...variants, roof]) {
+    if (!b.idx.length) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    g.setIndex(b.idx);
+    scene.add(new THREE.Mesh(g, b.mat));
+  }
+})();
+
+// 街灯（市街地はいつも、サーキットは夜だけ）。夜は路面に光だまりができる
+(function streetLights() {
+  if (!URBAN && !NIGHT) return;
+  const spots = [];
+  const step = (URBAN ? 34 : 60) * U;
+  for (const side of [-1, 1]) {
+    for (let d = side > 0 ? 0 : step / 2; d < track.length; d += step) {
+      const i = Math.round(d / SAMPLE_SPACING) % track.N;
+      if (!URBAN && !track.rail[side][i]) continue;
+      const p = track.pts[i], a = track.tangents[i];
+      const off = (URBAN ? ROAD_HALF + 0.8 * U : RAIL_OFF + 1.2 * U) * side;
+      const x = p[0] - Math.sin(a) * off, y = p[1] + Math.cos(a) * off;
+      if (track.clearance(x, y, i, 25).other < Math.abs(off) - 0.3 * U) continue;
+      spots.push({ x, y, a, side });
+    }
+  }
+  if (!spots.length) return;
+  const poleH = 8 * U, arm = 2.2 * U;
+  const poleMat = new THREE.MeshLambertMaterial({ color: URBAN && COURSE.theme === 'town' ? 0x2b3a33 : 0x7c838a });
+  const headMat = new THREE.MeshBasicMaterial({ color: NIGHT ? (COURSE.theme === 'town' ? 0xffd08a : 0xf2f6ff) : 0xb9c2cc });
+  const parts = [
+    [new THREE.CylinderGeometry(0.1 * U, 0.14 * U, poleH, 6), poleMat, (m, s) => m.makeTranslation(0, poleH / 2, 0)],
+    [new THREE.BoxGeometry(0.12 * U, 0.12 * U, arm), poleMat, (m, s) => m.makeTranslation(0, poleH, -s * arm / 2)],
+    [new THREE.BoxGeometry(0.5 * U, 0.15 * U, 0.9 * U), headMat, (m, s) => m.makeTranslation(0, poleH - 0.1 * U, -s * arm)],
+  ];
+  const M = new THREE.Matrix4(), L = new THREE.Matrix4();
+  for (const [geo, mat, local] of parts) {
+    const im = new THREE.InstancedMesh(geo, mat, spots.length);
+    spots.forEach((sp, k) => {
+      M.makeRotationY(-sp.a); M.setPosition(sp.x, 0, sp.y);
+      local(L, sp.side); im.setMatrixAt(k, M.clone().multiply(L));
+    });
+    scene.add(im);
+  }
+  for (const sp of spots) obstacles.push({ type: 'circle', x: sp.x, y: sp.y, r: 0.2 * U });
+  if (!NIGHT) return;
+  const col = COURSE.theme === 'town' ? 0xffb35c : URBAN ? 0xcfdcff : 0xe8eeff;
+  const pool = new THREE.PlaneGeometry(16 * U, 16 * U); pool.rotateX(-Math.PI / 2);
+  const pm = new THREE.InstancedMesh(pool, addMat(glowTex, col, 0.7), spots.length);
+  pm.renderOrder = 1;
+  spots.forEach((sp, k) => {
+    // 光の中心はアームの先（道の上）
+    const x = sp.x + Math.sin(sp.a) * arm * sp.side, y = sp.y - Math.cos(sp.a) * arm * sp.side;
+    M.makeTranslation(x, 2, y); pm.setMatrixAt(k, M);
+    const g = glowSprite(col, 0.85, 3.2 * U, 2.2 * U); g.position.set(x, poleH - 0.4 * U, y); scene.add(g);
+  });
+  scene.add(pm);
+})();
 
 // car.parts（パーツ）と car.body（画像のボディ）に合わせて車を組み立てる
 function makeCarMesh(car, target = scene, onTexReady = null) {
@@ -2018,8 +2369,9 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
   const body = new THREE.Group();
   root.add(body);
   const carbon = parts.body === 'carbon';
+  const head = headMat(parts.light);
   const paint = new THREE.MeshPhongMaterial({
-    map: liveryTexture(car.color, car.id + 1, carbon), specular: 0x888888, shininess: 70,
+    map: liveryTexture(car.color, car.id + 1, carbon), specular: 0x555555, shininess: 70,
     envMap: reflTex, combine: THREE.MixOperation, reflectivity: GFX_MODES[gfxName].shine,
   });
   shinyMats.push([paint, 1]);
@@ -2059,7 +2411,7 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
   for (const s of [-1, 1]) {
     const hx = L - 0.28, hz = s * (S.width(hx) / 2 - 0.2);
     blob(trimMat, hx - 0.01, S.belt(hx) - 0.065, hz, 0.21, 0.05, 0.19, s * 0.35);
-    blob(lightMat, hx + 0.01, S.belt(hx) - 0.06, hz, 0.19, 0.035, 0.16, s * 0.35);
+    blob(head, hx + 0.01, S.belt(hx) - 0.06, hz, 0.19, 0.035, 0.16, s * 0.35);
     const tx = -L + 0.12, tz = s * (S.width(tx) / 2 - 0.2);
     blob(tailMat, tx, S.belt(tx) - 0.07, tz, 0.08, 0.05, 0.22, -s * 0.25);
     const mx = Math.min(0.5, S.cabin.front - 0.1), mz = s * (S.width(mx) / 2 + 0.05);
@@ -2096,7 +2448,7 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
   // ---- 車種ごとの装備 ----
   const modelId = car.model || 'hayate';
   if (modelId === 'mossgrove') { // ラリー用の補助ライトと泥よけ
-    for (const z of [-0.55, -0.2, 0.2, 0.55]) { blob(trimMat, L - 0.02, 0.56, z, 0.05, 0.1, 0.1); blob(lightMat, L + 0.02, 0.56, z, 0.02, 0.085, 0.085); }
+    for (const z of [-0.55, -0.2, 0.2, 0.55]) { blob(trimMat, L - 0.02, 0.56, z, 0.05, 0.1, 0.1); blob(head, L + 0.02, 0.56, z, 0.02, 0.085, 0.085); }
     for (const x of [1.3, -1.3]) for (const sd of [-1, 1]) box(trimMat, x - 0.45, 0.2, sd * (S.width(x - 0.45) / 2 - 0.08), 0.02, 0.22, 0.22);
   }
   if (modelId === 'brenner') { // ルーフレール
@@ -2148,6 +2500,24 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, opacity: 0.75, depthWrite: false }));
   contact.rotation.x = -Math.PI / 2; contact.position.y = 0.4;
   root.add(contact);
+  // 夜：ヘッドライトとテールランプが光り、前の路面を照らす
+  if (NIGHT) {
+    const lc = lightColor(parts.light);
+    if (target === scene) {
+      const beam = new THREE.Mesh(new THREE.PlaneGeometry(14 * U, 26 * U), addMat(beamTex, lc, 0.85));
+      beam.rotation.x = -Math.PI / 2; beam.rotation.z = -Math.PI / 2; beam.position.set((L + 12.5) * U, 2, 0);
+      beam.renderOrder = 2;
+      root.add(beam);
+    }
+    for (const s of [-1, 1]) {
+      const hx = L - 0.2, hz = s * (S.width(hx) / 2 - 0.2);
+      const hg = glowSprite(lc, 0.9, 1.3 * U, 0.9 * U); hg.position.set((hx + 0.15) * U, (S.belt(hx) - 0.06) * U, hz * U);
+      body.add(hg);
+      const tx = -L + 0.05, tz = s * (S.width(tx) / 2 - 0.2);
+      const tg = glowSprite(0xff2020, 0.7, 0.7 * U, 0.5 * U); tg.position.set(tx * U, (S.belt(tx) - 0.07) * U, tz * U);
+      body.add(tg);
+    }
+  }
   body.position.y = lift * U;
   target.add(root);
   return { root, body, wheels, steerPivots, brakeLights, mats, bodyY: lift * U, spin: 0, roll: 0, pitch: 0, lastVf: 0, acc: 0 };
@@ -2333,6 +2703,7 @@ function drawSpeedLines(k) {
 // ---- 太陽とレンズフレア（HUD に描く）----
 const _sunV = new THREE.Vector3(), _camDir = new THREE.Vector3();
 function drawSunAndFlare() {
+  if (NIGHT) return;
   _sunV.copy(SUN_DIR).multiplyScalar(3500 * U).add(camera.position).project(camera);
   camera.getWorldDirection(_camDir);
   if (_camDir.dot(SUN_DIR) <= 0 || _sunV.z > 1) return;
@@ -2544,6 +2915,24 @@ function closeGarage() {
   }
 }
 document.getElementById('garageBtn').addEventListener('click', openGarage);
+// コースと昼夜の選択（選ぶと保存してページを読み直す）
+(function courseSelect() {
+  const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* 無視 */ } location.reload(); };
+  const seg = (id, items, cur, key) => {
+    const el = document.getElementById(id);
+    for (const [v, label] of items) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      if (v === cur) b.className = 'on';
+      b.addEventListener('click', () => { if (v !== cur) save(key, v); });
+      el.appendChild(b);
+    }
+  };
+  seg('selCourse', Object.entries(COURSES).map(([id, c]) => [id, c.ja]), COURSE_ID, 'turbo-course');
+  seg('selTime', [['day', '昼'], ['night', '夜']], TIME_OF_DAY, 'turbo-time');
+  document.getElementById('courseDesc').textContent = COURSE.desc;
+  document.querySelector('#overlay h1').textContent = COURSE.name;
+})();
 document.getElementById('gclose').addEventListener('click', closeGarage);
 document.getElementById('gtabs').addEventListener('click', (e) => {
   const t = e.target.closest('button'); if (!t) return;

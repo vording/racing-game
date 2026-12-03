@@ -58,6 +58,20 @@
   .gcheck { font-size: 13px; }
   .gprev { width: 100%; max-height: 120px; object-fit: contain; background: #000; image-rendering: pixelated; }
   #overlay .btns { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  #overlay .sel { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  #overlay .seg { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  #overlay .seg span { font-size: 14px; color: #ccc; min-width: 3em; }
+  #overlay .seg button { font-size: 15px; padding: 6px 14px; background: #333a44; color: #ddd; box-shadow: 2px 2px 0 #111; }
+  #overlay .seg button.on { background: #ffd23f; color: #222; box-shadow: 2px 2px 0 #c0392b; }
+  @media (max-height: 480px) {
+    #overlay { gap: 6px; }
+    #overlay h1 { font-size: 30px; }
+    #overlay p { font-size: 12px; line-height: 1.4; }
+    #overlay .sel { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 4px 14px; }
+    #overlay .seg button { padding: 4px 10px; font-size: 13px; }
+    #overlay .btns button { font-size: 16px; padding: 8px 24px; }
+  }
+  #overlay #courseDesc { font-size: 13px; color: #bbb; min-height: 1.2em; }
   #overlay #garageBtn { background: #2f6fd8; color: #fff; box-shadow: 4px 4px 0 #13306b; }
   .hidden { display: none !important; }
   /* ボタンの大きさは画面幅に合わせる（5 個が横に並んでもはみ出さない）。ノッチやホームバーも避ける */
@@ -93,6 +107,11 @@
     ↑ / W：アクセル　↓ / S：ブレーキ・バック<br>
     ← → / A D：ハンドル　Space：ドリフト（サイドブレーキ）<br>
     C：カメラ切り替え　P：画質（PS1 / PS2 / HD）　M：BGM　R：リスタート</p>
+  <div class="sel">
+    <div class="seg" id="selCourse"><span>コース</span></div>
+    <div class="seg" id="selTime"><span>時間</span></div>
+    <div id="courseDesc"></div>
+  </div>
   <div class="btns"><button id="start">スタート</button><button id="garageBtn">ガレージ</button></div>
 </div>
 
