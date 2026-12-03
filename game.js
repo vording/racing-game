@@ -467,7 +467,7 @@ function updateCar(car, dt, raceTime, frozen) {
   vr = Math.abs(vr) <= latFix ? 0 : vr - Math.sign(vr) * latFix;
   if (drifting) vf -= Math.sign(vf) * 1.2 * U * dt;
   car.slip = vr;
-  // タイヤの鳴き具合（0〜1）：横滑り・グリップ限界近くの旋回・ドリフト。音と煙に使う
+  // タイヤの鳴き具合（0〜1）：横滑り・グリップ限界近くの旋回・ドリフト。音に使う
   const gripUse = Math.abs(yaw * vf) / (muTurn * G);
   const onTarmac = car.surface === 'asphalt' || car.surface === 'kerb';
   car.squeal = onTarmac && v > 8 * U && !frozen
@@ -751,6 +751,13 @@ const samples = {
   },
 };
 
+// 最初に画面を触った・キーを押した時点で音を準備して、効果音を先に読み込んでおく
+// （スタートを押してから読み込むと、最初のレースのエンジン始動音などが間に合わない）
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) addEventListener(ev, function unlock() {
+  if (!sound.ctx) sound.init();
+  if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
+  if (sound.ctx && sound.ctx.state === 'running') for (const e of ['pointerdown', 'keydown', 'touchstart']) removeEventListener(e, unlock, true);
+}, true);
 const sound = {
   ctx: null,
   bgmOn: (() => { try { return localStorage.getItem('turbo-bgm') !== 'off'; } catch (e) { return true; } })(),
@@ -1143,7 +1150,6 @@ function startRace(byUser = true) {
   sound.raceStart(); // エンジンをかける音
   clearSkids();
   game.lapPopup = null;
-  if (typeof clearSmoke === 'function') clearSmoke();
   aiProfile = aiProfile || track.speedProfile(PHYS.mu * 0.97, PHYS.brake * 0.8, 72 * U);
   const N = track.N;
   game.cars = [];
@@ -2722,96 +2728,6 @@ function pushSkidQuad(a, b) {
 function clearSkids() { skidHead = 0; skidCount = 0; skidGeo.setDrawRange(0, 0); }
 
 
-// ---- タイヤスモーク（パーティクル）----
-const SMOKE_MAX = 600;
-const smokeGeo = new THREE.BufferGeometry();
-const smokePos = new Float32Array(SMOKE_MAX * 3), smokeSize = new Float32Array(SMOKE_MAX), smokeAlpha = new Float32Array(SMOKE_MAX);
-smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
-smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(smokeSize, 1));
-smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(smokeAlpha, 1));
-const smokeTex = canvasTexture(128, 128, (g, w, h) => {
-  for (let i = 0; i < 14; i++) { // もくもくした塊
-    const x = w / 2 + rnd(-22, 22), y = h / 2 + rnd(-22, 22), r = rnd(18, 34);
-    const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, w, h);
-  }
-}, { repeat: false, scale: 0.5 });
-const smokeMat = new THREE.ShaderMaterial({
-  uniforms: { map: { value: smokeTex }, uScale: { value: 300 }, fogColor: { value: HORIZON }, fogNear: { value: 1 }, fogFar: { value: 2 } },
-  vertexShader: `
-    attribute float aSize; attribute float aAlpha; varying float vAlpha; varying float vDepth; uniform float uScale;
-    #include <common>
-    #include <logdepthbuf_pars_vertex>
-    void main() {
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
-      gl_Position = projectionMatrix * mv;
-      gl_PointSize = aSize * uScale / max(-mv.z, 1.0);
-      vAlpha = aAlpha; vDepth = -mv.z;
-      #include <logdepthbuf_vertex>
-    }`,
-  fragmentShader: `
-    uniform sampler2D map; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
-    varying float vAlpha; varying float vDepth;
-    #include <common>
-    #include <logdepthbuf_pars_fragment>
-    void main() {
-      #include <logdepthbuf_fragment>
-      vec4 t = texture2D(map, gl_PointCoord);
-      vec3 col = mix(vec3(0.86, 0.86, 0.88), fogColor, smoothstep(fogNear, fogFar, vDepth));
-      gl_FragColor = vec4(col, t.a * vAlpha);
-      if (gl_FragColor.a < 0.01) discard;
-    }`,
-  transparent: true, depthWrite: false,
-});
-const smokePoints = new THREE.Points(smokeGeo, smokeMat);
-smokePoints.frustumCulled = false;
-scene.add(smokePoints);
-const smokeP = Array.from({ length: SMOKE_MAX }, () => ({ life: 0, max: 1, vx: 0, vy: 0, vz: 0, s0: 1, a0: 0 }));
-let smokeHead = 0;
-function clearSmoke() { for (const q of smokeP) q.life = 0; }
-function emitSmoke(x, y, z, vx, vz, k) {
-  const q = smokeP[smokeHead];
-  smokeHead = (smokeHead + 1) % SMOKE_MAX;
-  q.life = q.max = rnd(1.2, 2.2);
-  q.vx = vx * 0.25 + rnd(-0.8, 0.8) * U; q.vz = vz * 0.25 + rnd(-0.8, 0.8) * U; q.vy = rnd(0.4, 1.0) * U;
-  q.s0 = rnd(0.9, 1.4) * U; q.a0 = 0.55 * k;
-  q.x = x; q.y = y; q.z = z;
-}
-function updateSmoke(dt) {
-  // 鳴いているタイヤ（後輪）から煙を出す
-  for (const car of game.cars) {
-    // 急カーブ（コースの半径 60m 未満）でタイヤが強く鳴いているときだけ
-    const sharp = Math.abs(track.curv[car.idx] || 0) > 1 / (60 * U);
-    const k = sharp ? Math.max(0, ((car.squeal || 0) - 0.55) / 0.45) : 0;
-    if (k <= 0) { car.smokeAcc = 0; continue; }
-    car.smokeAcc = (car.smokeAcc || 0) + dt * 35 * k;
-    const fx = Math.cos(car.angle), fy = Math.sin(car.angle), rx = -fy, ry = fx;
-    while (car.smokeAcc >= 1) {
-      car.smokeAcc -= 1;
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const bx = car.x - fx * CAR.wheelbase / 2 + rx * side * CAR.track / 2, by = car.y - fy * CAR.wheelbase / 2 + ry * side * CAR.track / 2;
-      emitSmoke(bx, 0.35 * U, by, car.vx, car.vy, k);
-    }
-  }
-  smokeMat.uniforms.uScale.value = renderer.getDrawingBufferSize(_dbs).y / (2 * Math.tan(camera.fov * Math.PI / 360));
-  smokeMat.uniforms.fogNear.value = scene.fog.near; smokeMat.uniforms.fogFar.value = scene.fog.far;
-  const drag = Math.exp(-2.5 * dt);
-  smokeP.forEach((q, i) => {
-    if (q.life <= 0) { smokeAlpha[i] = 0; return; }
-    q.life -= dt;
-    q.vx *= drag; q.vz *= drag; q.vy *= Math.exp(-0.8 * dt);
-    q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt;
-    const t = 1 - Math.max(0, q.life) / q.max;
-    smokePos[i * 3] = q.x; smokePos[i * 3 + 1] = q.y; smokePos[i * 3 + 2] = q.z;
-    smokeSize[i] = q.s0 * (1 + t * 4);
-    smokeAlpha[i] = q.a0 * Math.min(1, t * 8) * Math.pow(1 - t, 1.5);
-  });
-  smokeGeo.attributes.position.needsUpdate = true;
-  smokeGeo.attributes.aSize.needsUpdate = true;
-  smokeGeo.attributes.aAlpha.needsUpdate = true;
-}
-const _dbs = new THREE.Vector2();
 
 // ---- スピード感：集中線（HUD に描く）----
 function speedFx() {
@@ -3375,7 +3291,6 @@ function render(dt) {
   syncCarMeshes();
   for (const c of game.cars) updateCarMesh(c, dt);
   updateCamera(dt);
-  updateSmoke(dt);
   sky.position.copy(camera.position);
   backdrop.position.set(camera.position.x, camera.position.y + BACKDROP_H / 2 - 40 * U, camera.position.z);
   renderer.render(scene, camera);
