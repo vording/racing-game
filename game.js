@@ -250,6 +250,39 @@ class Car {
 }
 
 
+
+// ===== 車種（架空のメーカー・架空の車）=====
+// mod は性能（基準に対する倍率）、shape は見た目の形のパラメーター
+const CAR_MODELS = [
+  { id: 'hayate', maker: 'HAYATE', makerJa: 'ハヤテ', name: 'ZR-4', country: '日本',
+    desc: '2 ドアのスポーツクーペ。素直で何でもそつなくこなす基準の 1 台', mod: {},
+    shape: {} },
+  { id: 'arcadia', maker: 'ARCADIA', makerJa: 'アルカディア', name: 'Furia V12', country: 'イタリア',
+    desc: 'ミッドシップのスーパーカー。最高速とグリップは一級品だが、車高が低くコースを外れると弱い。軽いので当たり負けする',
+    mod: { power: 1.08, drag: 0.9, grip: 1.02, mass: 0.94, off: 0.75, roughDrag: 0.8 * U, bump: 1.25 },
+    shape: { w: 1.95, pf: 2.6, pr: 6, cowlX: 0.3, beltF: 0.8, noseH: 0.45, noseExp: 1.3, beltR: 0.98, tailX: -1.95, tailDrop: 0.08, clear: 0.15,
+      cabin: { front: 0.55, roofFront: -0.08, roofRear: -0.75, rear: -1.95, roofH: 1.12 }, frontExp: 1.1, rearExp: 0.9, topW: 0.6 } },
+  { id: 'brenner', maker: 'BRENNER', makerJa: 'ブレンナー', name: '380 Touring', country: 'ドイツ',
+    desc: '4WD の高性能ツーリングワゴン。パワーがあり安定していて、ぶつかっても負けない。そのぶん重く、ブレーキが弱い',
+    mod: { power: 1.18, mass: 1.12, drag: 1.06, grip: 1.04, bump: 0.8, off: 1.05 },
+    shape: { len: 2.35, w: 1.82, pf: 4, pr: 7, cowlX: 0.9, beltF: 0.95, noseH: 0.68, noseExp: 2, beltR: 0.98, tailX: -2.1, tailDrop: 0.12, clear: 0.2,
+      cabin: { front: 0.85, roofFront: 0.25, roofRear: -1.85, rear: -2.18, roofH: 1.42 }, frontExp: 1.3, rearExp: 2.5, topW: 0.75 } },
+  { id: 'kodiak', maker: 'KODIAK', makerJa: 'コディアック', name: 'Rampart 7.0', country: 'アメリカ',
+    desc: '長いボンネットのマッスルカー。直線は圧倒的に速いが、重くてコーナーとブレーキが苦手',
+    mod: { power: 1.32, mass: 1.2, grip: 0.93, drag: 1.1, bump: 0.75 },
+    shape: { len: 2.4, w: 1.92, pf: 6, pr: 8, cowlX: -0.1, beltF: 0.92, noseH: 0.78, noseExp: 2.5, beltR: 0.96, tailX: -1.95, tailDrop: 0.06, clear: 0.2,
+      cabin: { front: -0.05, roofFront: -0.55, roofRear: -1.25, rear: -1.95, roofH: 1.3 }, frontExp: 1.2, rearExp: 1.0, topW: 0.68 } },
+  { id: 'mossgrove', maker: 'MOSSGROVE', makerJa: 'モスグローブ', name: 'Ridge R', country: 'イギリス',
+    desc: 'ラリー生まれのホットハッチ。軽くて芝や砂利でも速いが、パワーは控えめで空気抵抗が大きい',
+    mod: { power: 0.88, mass: 0.88, off: 1.5, offDrag: 0.6, grip: 0.98, drag: 1.12 },
+    shape: { len: 2.0, w: 1.8, pf: 3.5, pr: 9, cowlX: 0.85, beltF: 0.92, noseH: 0.66, noseExp: 1.8, beltR: 0.98, tailX: -1.85, tailDrop: 0.05, clear: 0.3,
+      cabin: { front: 0.85, roofFront: 0.28, roofRear: -1.5, rear: -1.8, roofH: 1.45 }, frontExp: 1.3, rearExp: 3, topW: 0.72 } },
+];
+const AI_MODELS = ['brenner', 'mossgrove', 'kodiak', 'arcadia', 'hayate'];
+const modelById = (id) => CAR_MODELS.find((m) => m.id === id) || CAR_MODELS[0];
+let playerModel = (() => { try { return modelById(localStorage.getItem('turbo-model')).id; } catch (e) { return 'hayate'; } })();
+function savePlayerModel() { try { localStorage.setItem('turbo-model', playerModel); } catch (e) { /* 無視 */ } }
+
 // ===== カスタマイズ（パーツ）=====
 // それぞれ一長一短。数値は基準（ノーマル）に対する倍率
 const PARTS = {
@@ -281,11 +314,11 @@ const PARTS = {
 const PART_CATS = Object.keys(PARTS);
 const DEFAULT_PARTS = { tyre: 'sport', body: 'std', engine: 'std', muffler: 'std' };
 const MUL_KEYS = ['grip', 'off', 'offDrag', 'roll', 'drag', 'mass', 'bump', 'power', 'low', 'high', 'loud'];
-function makeTune(parts) {
+function makeTune(parts, modelId = 'hayate') {
   const t = { grip: 1, off: 1, offDrag: 1, roll: 1, drag: 1, mass: 1, bump: 1, power: 1, low: 1, high: 1, loud: 1, tyreDragV: 0, down: 0, roughDrag: 0, turbo: 0, pops: 0, rev: 0, cyl: 4 };
-  for (const c of PART_CATS) {
-    const item = PARTS[c].items.find((i) => i.id === parts[c]) || PARTS[c].items[0];
-    for (const [k, v] of Object.entries(item.mod)) {
+  const mods = [modelById(modelId).mod, ...PART_CATS.map((c) => (PARTS[c].items.find((i) => i.id === parts[c]) || PARTS[c].items[0]).mod)];
+  for (const mod of mods) {
+    for (const [k, v] of Object.entries(mod)) {
       if (MUL_KEYS.includes(k)) t[k] *= v;
       else if (k === 'tyreDragV' || k === 'down' || k === 'roughDrag') t[k] += v;
       else t[k] = v;
@@ -926,11 +959,14 @@ function startRace(byUser = true) {
   order.forEach((id, i) => {
     const car = new Car(id, id === 0, N - GRID[i].back, GRID[i].lat);
     car.homeLane = (i % 3 - 1) * 1.5 * U;
+    // AI は見た目だけ車種を変える（性能は共通）
+    if (id !== 0) car.model = AI_MODELS[(id - 1) % AI_MODELS.length];
     game.cars.push(car);
   });
   game.player = game.cars.find((c) => c.isPlayer);
   game.player.parts = { ...playerParts };
-  game.player.tune = makeTune(playerParts);
+  game.player.model = playerModel;
+  game.player.tune = makeTune(playerParts, playerModel);
   game.player.body = playerBody;
   game.time = 0;
   game.countdown = 3.999;
@@ -1627,36 +1663,44 @@ const reflTex = canvasTexture(256, 128, (g, w, h) => {
 reflTex.mapping = THREE.EquirectangularReflectionMapping;
 
 // ---- 車のモデル（実寸：全長 4.5m・全幅 1.85m・全高 1.3m）----
-const CAR_SHAPE = {
-  halfLen: 2.25,
-  width(x) {
-    const t = Math.abs(x) / this.halfLen, p = x > 0 ? 3.2 : 5;
-    return 1.85 * Math.pow(Math.max(0, 1 - Math.pow(t, p)), 1 / p);
-  },
-  belt(x) {
-    if (x >= 0.62) { const t = (x - 0.62) / 1.63; return 0.88 - 0.3 * Math.pow(t, 1.7); }
-    if (x >= -1.8) return 0.88 + 0.07 * (0.62 - x) / 2.42;
-    const t = (-1.8 - x) / 0.45; return 0.95 - 0.1 * t * t;
-  },
-  bottom(x) {
-    let b = 0.2;
-    if (x > 1.85) b += (x - 1.85) * 0.45;
-    if (x < -1.95) b += (-1.95 - x) * 0.4;
-    for (const wx of [1.3, -1.3]) {
-      const d = Math.abs(x - wx), r = 0.4;
-      if (d < r) b = Math.max(b, 0.33 + Math.sqrt(r * r - d * d));
-    }
-    return b;
-  },
-  cabin: { front: 0.66, roofFront: 0.08, roofRear: -1.15, rear: -1.9, roofH: 1.3 },
-  roof(x) {
-    const c = this.cabin, belt = this.belt(x);
-    if (x > c.roofFront) { const t = (x - c.roofFront) / (c.front - c.roofFront); return belt + (c.roofH - belt) * (1 - Math.pow(t, 1.25)); }
-    if (x < c.roofRear) { const t = (c.roofRear - x) / (c.roofRear - c.rear); return belt + (c.roofH - belt) * (1 - Math.pow(t, 1.5)); }
-    const m = (x - (c.roofFront + c.roofRear) / 2) / ((c.roofFront - c.roofRear) / 2);
-    return c.roofH - 0.02 * m * m;
-  },
-};
+function makeCarShape(P = {}) {
+  const q = Object.assign({ w: 1.85, pf: 3.2, pr: 5, cowlX: 0.62, beltF: 0.88, noseH: 0.58, noseExp: 1.7, beltR: 0.95, tailX: -1.8, tailDrop: 0.1, clear: 0.2,
+    frontExp: 1.25, rearExp: 1.5, topW: 0.66 }, P);
+  const c0 = Object.assign({ front: 0.66, roofFront: 0.08, roofRear: -1.15, rear: -1.9, roofH: 1.3 }, P.cabin || {});
+  const cabin = Object.assign({ sideFront: c0.front - 0.24, sideRear: c0.rear + 0.28, bPillar: (c0.roofFront + c0.roofRear) / 2 + 0.05, topW: q.topW }, c0);
+  const L = q.len ?? 2.25;
+  return {
+    halfLen: L,
+    width(x) {
+      const t = Math.abs(x) / L, p = x > 0 ? q.pf : q.pr;
+      return q.w * Math.pow(Math.max(0, 1 - Math.pow(t, p)), 1 / p);
+    },
+    belt(x) {
+      if (x >= q.cowlX) { const t = (x - q.cowlX) / (L - q.cowlX); return q.beltF - (q.beltF - q.noseH) * Math.pow(t, q.noseExp); }
+      if (x >= q.tailX) return q.beltF + (q.beltR - q.beltF) * (q.cowlX - x) / (q.cowlX - q.tailX);
+      const t = (q.tailX - x) / (L + q.tailX); return q.beltR - q.tailDrop * t * t;
+    },
+    bottom(x) {
+      let b = q.clear;
+      if (x > L - 0.4) b += (x - L + 0.4) * 0.45;
+      if (x < -L + 0.3) b += (-L + 0.3 - x) * 0.4;
+      for (const wx of [1.3, -1.3]) {
+        const d = Math.abs(x - wx), r = 0.4;
+        if (d < r) b = Math.max(b, 0.33 + Math.sqrt(r * r - d * d));
+      }
+      return b;
+    },
+    cabin,
+    roof(x) {
+      const c = this.cabin, belt = this.belt(x);
+      if (x > c.roofFront) { const t = (x - c.roofFront) / (c.front - c.roofFront); return belt + (c.roofH - belt) * (1 - Math.pow(t, q.frontExp)); }
+      if (x < c.roofRear) { const t = (c.roofRear - x) / (c.roofRear - c.rear); return belt + (c.roofH - belt) * (1 - Math.pow(t, q.rearExp)); }
+      const m = (x - (c.roofFront + c.roofRear) / 2) / ((c.roofFront - c.roofRear) / 2);
+      return c.roofH - 0.02 * m * m;
+    },
+  };
+}
+const CAR_SHAPE = makeCarShape();
 
 // 断面（ring）を前後に並べてつなぐ。uvFn(x, k) で UV、pickGroup でマテリアルを塗り分け
 function loft(stations, ringFn, ringN, closed, uvFn, pickGroup) {
@@ -1710,7 +1754,7 @@ function buildCabinGeo(S) {
   const sideFront = c.sideFront ?? 0.42, sideRear = c.sideRear ?? -1.62, bPillar = c.bPillar ?? -0.48;
   return loft(stations, (x) => {
     const belt = S.belt(x) - 0.01, top = S.roof(x);
-    const wb = S.width(x) / 2 * 0.9, wt = S.width(x) / 2 * 0.66;
+    const wb = S.width(x) / 2 * 0.9, wt = S.width(x) / 2 * (c.topW ?? 0.66);
     const pts = [];
     for (let k = 0; k < N; k++) {
       const ph = (k / (N - 1)) * Math.PI;
@@ -1727,6 +1771,13 @@ function buildCabinGeo(S) {
   });
 }
 const carCabinGeo = buildCabinGeo(CAR_SHAPE);
+// 車種ごとの形とジオメトリ（キャッシュ）
+const modelGeo = new Map();
+function modelAssets(id) {
+  let a = modelGeo.get(id);
+  if (!a) { const S = makeCarShape(modelById(id).shape); a = { S, body: buildBodyGeo(S), cabin: buildCabinGeo(S) }; modelGeo.set(id, a); }
+  return a;
+}
 
 
 // ===== 画像からボディのデザイン（塗装）を作る。車の形と性能は変わらない =====
@@ -1815,9 +1866,8 @@ function analyzeCarImage(img) {
 }
 
 // 画像を貼るための UV：真横から投影（u = 前後、v = 高さ）
-function planarUV(geo, maxTop, flip) {
+function planarUV(geo, maxTop, flip, L = CAR_SHAPE.halfLen) {
   const pos = geo.attributes.position, uv = new Float32Array(pos.count * 2);
-  const L = CAR_SHAPE.halfLen;
   for (let i = 0; i < pos.count; i++) {
     const u = (pos.getX(i) / U + L) / (2 * L);
     uv[i * 2] = flip ? 1 - u : u;
@@ -1963,7 +2013,7 @@ const plateMat = new THREE.MeshLambertMaterial({ map: plateTex });
 function makeCarMesh(car, target = scene, onTexReady = null) {
   const parts = car.parts || DEFAULT_PARTS;
   const bodyImg = car.body || null;
-  const S = CAR_SHAPE;
+  const { S, body: modelBodyGeo, cabin: modelCabinGeo } = modelAssets(car.model || 'hayate');
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -1986,7 +2036,7 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     return m;
   };
   // 車体とキャビン
-  let bodyGeo = carBodyGeo, cabinGeo = carCabinGeo;
+  let bodyGeo = modelBodyGeo, cabinGeo = modelCabinGeo;
   if (bodyImg) {
     // 画像を真横から車体に貼る（窓はガラスのまま）
     const imgMat = new THREE.MeshPhongMaterial({
@@ -1996,8 +2046,8 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     shinyMats.push([imgMat, 0.6]);
     mats.push(imgMat);
     const maxTop = Math.max(S.cabin.roofH, 1);
-    bodyGeo = planarUV(bodyGeo.clone(), maxTop, bodyImg.flip);
-    cabinGeo = planarUV(cabinGeo.clone(), maxTop, bodyImg.flip);
+    bodyGeo = planarUV(bodyGeo.clone(), maxTop, bodyImg.flip, S.halfLen);
+    cabinGeo = planarUV(cabinGeo.clone(), maxTop, bodyImg.flip, S.halfLen);
     mesh(bodyGeo, imgMat);
     mesh(cabinGeo, [glassMat, imgMat]);
   } else {
@@ -2005,31 +2055,32 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     mesh(cabinGeo, [glassMat, paint]);
   }
   const trimPaint = bodyImg ? trimMat : paint;
+  const L = S.halfLen;
   for (const s of [-1, 1]) {
-    const hx = 1.97, hz = s * (S.width(hx) / 2 - 0.2);
+    const hx = L - 0.28, hz = s * (S.width(hx) / 2 - 0.2);
     blob(trimMat, hx - 0.01, S.belt(hx) - 0.065, hz, 0.21, 0.05, 0.19, s * 0.35);
     blob(lightMat, hx + 0.01, S.belt(hx) - 0.06, hz, 0.19, 0.035, 0.16, s * 0.35);
-    const tx = -2.13, tz = s * (S.width(tx) / 2 - 0.2);
+    const tx = -L + 0.12, tz = s * (S.width(tx) / 2 - 0.2);
     blob(tailMat, tx, S.belt(tx) - 0.07, tz, 0.08, 0.05, 0.22, -s * 0.25);
     const mx = Math.min(0.5, S.cabin.front - 0.1), mz = s * (S.width(mx) / 2 + 0.05);
     blob(trimPaint, mx, S.belt(mx) + 0.08, mz, 0.09, 0.05, 0.075);
   }
   const brakeLights = [-1, 1].map((s) => {
-    const tx = -2.14, tz = s * (S.width(tx) / 2 - 0.2);
+    const tx = -L + 0.11, tz = s * (S.width(tx) / 2 - 0.2);
     const m = blob(brakeLitMat, tx, S.belt(tx) - 0.07, tz, 0.081, 0.051, 0.221, -s * 0.25);
     m.visible = false;
     return m;
   });
-  blob(trimMat, 2.12, 0.42, 0, 0.12, 0.09, 0.42);
-  blob(trimMat, 2.0, 0.3, 0, 0.18, 0.05, 0.6);
-  box(trimMat, -2.05, 0.24, 0, 0.35, 0.06, 1.1);
+  blob(trimMat, L - 0.13, 0.42, 0, 0.12, 0.09, 0.42);
+  blob(trimMat, L - 0.25, 0.3, 0, 0.18, 0.05, 0.6);
+  box(trimMat, -L + 0.2, 0.24, 0, 0.35, 0.06, 1.1);
   const plate = mesh(new THREE.PlaneGeometry(0.5 * U, 0.11 * U), plateMat);
-  plate.position.set(-2.262 * U, 0.52 * U, 0); plate.rotation.y = -Math.PI / 2;
+  plate.position.set((-L - 0.012) * U, 0.52 * U, 0); plate.rotation.y = -Math.PI / 2;
 
   // ---- エアロ ----
   const wingMat = carbon ? trimMat : trimPaint;
   if (parts.body === 'wing') {
-    const wx = -1.92, base = S.belt(wx);
+    const wx = -L + 0.33, base = S.belt(wx);
     for (const s of [-1, 1]) box(trimMat, wx, base + 0.14, s * 0.5, 0.12, 0.28, 0.04);
     box(wingMat, wx - 0.05, base + 0.3, 0, 0.34, 0.035, 1.66);
     for (const s of [-1, 1]) box(trimMat, wx - 0.05, base + 0.27, s * 0.84, 0.4, 0.14, 0.02);
@@ -2037,11 +2088,30 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
   let lift = 0;
   if (parts.body === 'aero') {
     lift = -0.05; // 車高を下げる
-    box(trimMat, 2.12, 0.16, 0, 0.3, 0.03, 1.7);                                 // フロントのリップ
+    box(trimMat, L - 0.13, 0.16, 0, 0.3, 0.03, 1.7);                                 // フロントのリップ
     for (const s of [-1, 1]) box(trimMat, 0, 0.2, s * (S.width(0) / 2 - 0.02), 2.6, 0.08, 0.05); // サイドスカート
-    box(trimMat, -2.15, 0.2, 0, 0.2, 0.04, 1.4);
+    box(trimMat, -L + 0.1, 0.2, 0, 0.2, 0.04, 1.4);
   }
-  if (carbon) box(trimMat, 1.95, 0.22, 0, 0.3, 0.025, 1.5);                     // カーボンのリップ
+  if (carbon) box(trimMat, L - 0.3, 0.22, 0, 0.3, 0.025, 1.5);                     // カーボンのリップ
+  // ---- 車種ごとの装備 ----
+  const modelId = car.model || 'hayate';
+  if (modelId === 'mossgrove') { // ラリー用の補助ライトと泥よけ
+    for (const z of [-0.55, -0.2, 0.2, 0.55]) { blob(trimMat, L - 0.02, 0.56, z, 0.05, 0.1, 0.1); blob(lightMat, L + 0.02, 0.56, z, 0.02, 0.085, 0.085); }
+    for (const x of [1.3, -1.3]) for (const sd of [-1, 1]) box(trimMat, x - 0.45, 0.2, sd * (S.width(x - 0.45) / 2 - 0.08), 0.02, 0.22, 0.22);
+  }
+  if (modelId === 'brenner') { // ルーフレール
+    const c = S.cabin, len = c.roofFront - c.roofRear + 0.3, z = S.width((c.roofFront + c.roofRear) / 2) / 2 * c.topW * 0.85;
+    for (const sd of [-1, 1]) box(chromeMat, (c.roofFront + c.roofRear) / 2, c.roofH + 0.04, sd * z, len, 0.03, 0.04);
+  }
+  if (modelId === 'kodiak') { // ボンネットのスクープとクロームのバンパー
+    box(trimMat, 0.7, S.belt(0.7) + 0.05, 0, 0.5, 0.1, 0.42);
+    box(chromeMat, L - 0.04, 0.4, 0, 0.06, 0.08, S.width(L - 0.2) * 0.9);
+    box(chromeMat, -L + 0.06, 0.4, 0, 0.06, 0.08, S.width(-L + 0.2) * 0.9);
+  }
+  if (modelId === 'arcadia') { // ドア後ろのエアインテークとエンジンのルーバー
+    for (const sd of [-1, 1]) blob(trimMat, -0.75, 0.62, sd * (S.width(-0.75) / 2 - 0.02), 0.35, 0.1, 0.05);
+    for (let k = 0; k < 5; k++) box(trimMat, -1.2 - k * 0.12, S.belt(-1.2 - k * 0.12) + 0.005, 0, 0.05, 0.02, 0.9);
+  }
   // ---- エンジン（ボンネットの見た目）----
   const hoodX = 1.25, hoodY = S.belt(hoodX);
   if (parts.engine === 'v8') blob(trimPaint, hoodX, hoodY, 0, 0.5, 0.07, 0.32);          // パワーバルジ
@@ -2053,9 +2123,9 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
   // ---- マフラー ----
   const pipe = (z, r, len = 0.12) => {
     const ex = mesh(new THREE.CylinderGeometry(r * U, r * U, len * U, 10, 1, true), chromeMat);
-    ex.rotation.z = Math.PI / 2; ex.position.set((-2.2 - (len - 0.12) / 2) * U, 0.27 * U, z * U);
+    ex.rotation.z = Math.PI / 2; ex.position.set((-L + 0.05 - (len - 0.12) / 2) * U, 0.27 * U, z * U);
     const hole = mesh(new THREE.CircleGeometry(r * 0.8 * U, 10), trimMat);
-    hole.rotation.y = -Math.PI / 2; hole.position.set((-2.2 - len / 2 - 0.005) * U, 0.27 * U, z * U);
+    hole.rotation.y = -Math.PI / 2; hole.position.set((-L + 0.05 - len / 2 - 0.005) * U, 0.27 * U, z * U);
   };
   if (parts.muffler === 'std') for (const s of [-1, 1]) pipe(s * 0.45, 0.04);
   if (parts.muffler === 'sport') for (const s of [-1, 1]) pipe(s * 0.45, 0.06, 0.16);
@@ -2292,7 +2362,7 @@ function drawSunAndFlare() {
 //  ガレージ（カスタマイズ画面）：部屋に車を置き、パーツを替えると見た目と性能値が変わる
 // =====================================================================
 const garage = {
-  open: false, ang: 0.7, dragX: null, mesh: null, prevStats: null, tab: 'tyre',
+  open: false, ang: 0.7, dragX: null, mesh: null, prevStats: null, tab: 'model',
   scene: new THREE.Scene(),
   cam: new THREE.PerspectiveCamera(42, 1, 0.3 * U, 200 * U),
 };
@@ -2366,7 +2436,9 @@ const garage = {
 
 function garageRebuild() {
   if (garage.mesh) disposeCarMesh(garage.mesh);
-  garage.mesh = makeCarMesh({ id: 0, color: COLORS[0], parts: playerParts, body: playerBody }, garage.scene);
+  garage.mesh = makeCarMesh({ id: 0, color: COLORS[0], model: playerModel, parts: playerParts, body: playerBody }, garage.scene);
+  const m = modelById(playerModel);
+  document.getElementById('gname').innerHTML = `<b>${m.maker}</b> ${m.name}`;
   garage.mesh.root.position.y = 0.12 * U;
   retroize(garage.mesh.root);
 }
@@ -2411,7 +2483,7 @@ const STAT_ROWS = [
 // ---- UI ----
 const gEl = document.getElementById('garage');
 function renderGarageStats() {
-  const st = measureTune(makeTune(playerParts));
+  const st = measureTune(makeTune(playerParts, playerModel));
   const prev = garage.prevStats;
   document.getElementById('gstats').innerHTML = STAT_ROWS.map((r) => {
     const v = st[r.key], pct = Math.max(3, Math.min(100, (v - r.min) / (r.max - r.min) * 100));
@@ -2426,7 +2498,7 @@ function renderGarageStats() {
   garage.prevStats = st;
 }
 function renderGarageList() {
-  const tabs = [...PART_CATS.map((c) => [c, PARTS[c].label]), ['image', 'ボディ画像']];
+  const tabs = [['model', '車種'], ...PART_CATS.map((c) => [c, PARTS[c].label]), ['image', 'ボディ画像']];
   document.getElementById('gtabs').innerHTML = tabs.map(([id, label]) => `<button data-tab="${id}" class="${garage.tab === id ? 'on' : ''}">${label}</button>`).join('');
   const list = document.getElementById('glist');
   if (garage.tab === 'image') {
@@ -2440,6 +2512,10 @@ function renderGarageList() {
       </div>
       ${b ? `<img class="gprev" src="${b.image}" alt="読み取った画像">` : ''}
       <p class="gmsg" id="gmsg"></p>`;
+    return;
+  }
+  if (garage.tab === 'model') {
+    list.innerHTML = CAR_MODELS.map((m) => `<button class="gpart ${playerModel === m.id ? 'on' : ''}" data-model="${m.id}"><b>${m.maker} ${m.name}</b><em>${m.makerJa}（${m.country}）</em><span>${m.desc}</span></button>`).join('');
     return;
   }
   const cat = PARTS[garage.tab];
@@ -2462,7 +2538,7 @@ function closeGarage() {
   // コース上の自分の車も作り直す
   const p = game.player;
   if (p) {
-    p.parts = { ...playerParts }; p.tune = makeTune(playerParts); p.body = playerBody;
+    p.parts = { ...playerParts }; p.model = playerModel; p.tune = makeTune(playerParts, playerModel); p.body = playerBody;
     const m = carMeshes.get(p.id);
     if (m) { disposeCarMesh(m); carMeshes.delete(p.id); }
   }
@@ -2476,7 +2552,11 @@ document.getElementById('gtabs').addEventListener('click', (e) => {
 const gFile = document.getElementById('gfile');
 document.getElementById('glist').addEventListener('click', (e) => {
   const t = e.target.closest('button'); if (!t) return;
-  if (t.dataset.part) {
+  if (t.dataset.model) {
+    playerModel = t.dataset.model; savePlayerModel();
+    garageRebuild(); renderGarageList(); renderGarageStats();
+    sound.ctx && sound.beep(1320, 0.05, 0.05);
+  } else if (t.dataset.part) {
     playerParts[garage.tab] = t.dataset.part; saveParts();
     garageRebuild(); renderGarageList(); renderGarageStats();
     sound.ctx && sound.beep(1320, 0.05, 0.05);
