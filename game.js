@@ -420,7 +420,9 @@ function updateCar(car, dt, raceTime, frozen) {
   if (frozen) {
     vf = 0;
   } else if (inp.up) {
-    if (vf >= -5) a += Math.min(PHYS.tractionAccel * surfMu * tn.grip, power / Math.max(v, 1));
+    // 復帰直後のペナルティ中はパワーを落とし、PENALTY_KMH 以上は加速しない
+    const pen = car.penalty > 0 ? (v * 0.36 < PENALTY_KMH ? 0.45 : 0) : 1;
+    if (vf >= -5) a += Math.min(PHYS.tractionAccel * surfMu * tn.grip, power / Math.max(v, 1)) * pen;
     else a += PHYS.brake;
   } else if (inp.down) {
     if (vf > 5) a -= PHYS.brake * Math.min(1, surfMu * 1.05) * Math.min(1.12, tn.grip) / Math.sqrt(tn.mass);
@@ -1213,7 +1215,9 @@ function fmt(t) {
 
 // ===== 更新 =====
 // コースアウトが続いたら、その地点のコース上へ自動で戻す
-const RESPAWN_DELAY = 3;
+const RESPAWN_DELAY = 5;   // コースアウトしてから自動でコースに戻るまで（秒）
+const RESPAWN_PENALTY = 3; // 戻ったあとの低速走行（秒）
+const PENALTY_KMH = 60;    // 低速走行中の最高速度
 function respawnOnTrack(car) {
   const i = car.idx, p = track.pts[i], a = track.tangents[i];
   const rx = -Math.sin(a), ry = Math.cos(a);
@@ -1233,6 +1237,7 @@ function respawnOnTrack(car) {
   car.surface = 'asphalt'; car.offroad = false; car.offTime = 0;
   car.lastSkid = null;
   car.respawnFlash = 1;
+  car.penalty = RESPAWN_PENALTY;
   if (car.isPlayer) game.camSnap = true;
 }
 
@@ -1275,6 +1280,7 @@ function update(dt) {
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
   if (game.lapPopup) { game.lapPopup.life -= dt; if (game.lapPopup.life <= 0) game.lapPopup = null; }
   for (const car of game.cars) if (car.respawnFlash) car.respawnFlash = Math.max(0, car.respawnFlash - dt * 3);
+  for (const car of game.cars) if (car.penalty > 0) car.penalty = Math.max(0, car.penalty - dt);
   if (game.state === 'race' || game.state === 'countdown') { sound.update(p, game.cars, dt); sound.driveFx(p, game.cars, dt); }
 }
 
@@ -3229,6 +3235,11 @@ function drawHUD() {
     ctx.font = '16px "DotGothic16", system-ui, sans-serif';
     ctx.fillStyle = '#fff';
     ctx.fillText(`コース復帰まで ${Math.max(0, RESPAWN_DELAY - (p.offTime || 0)).toFixed(1)}`, W / 2, H * 0.22 + 26);
+  }
+  if (p.penalty > 0 && game.state === 'race') {
+    ctx.font = 'bold 20px "DotGothic16", system-ui, sans-serif';
+    ctx.fillStyle = '#ff6b4a';
+    ctx.fillText(`ペナルティ 低速走行 ${p.penalty.toFixed(1)}`, W / 2, H * 0.22);
   }
   if (p.respawnFlash > 0) {
     ctx.fillStyle = `rgba(255,255,255,${p.respawnFlash * 0.6})`;
