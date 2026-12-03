@@ -361,6 +361,22 @@ const PARTS = {
     { id: 'straight', name: 'ストレート', desc: '高速域でパワーが出るが、低速トルクが落ちる。爆音とアフターファイア', mod: { low: 0.82, high: 1.1, loud: 2, pops: 1 } },
     { id: 'dual', name: 'デュアル 4 本出し', desc: '全域でパワーアップ。そのぶん重い', mod: { power: 1.07, mass: 1.04, loud: 1.3 } },
   ] },
+  paint: { label: 'カラー', items: [ // 見た目だけ
+    ...[['red', 'レッド', '#d7263d'], ['blue', 'ブルー', '#1e5bd8'], ['yellow', 'イエロー', '#f2c40f'], ['orange', 'オレンジ', '#f2771d'],
+      ['green', 'グリーン', '#1f9e57'], ['purple', 'パープル', '#7a3fb0'], ['pink', 'ピンク', '#e8509a'], ['teal', 'ターコイズ', '#0fb5c9'],
+      ['black', 'ブラック', '#1a1c20'], ['gunmetal', 'ガンメタ', '#4a5058'], ['silver', 'シルバー', '#a8adb3'], ['white', 'パールホワイト', '#e9edf0']]
+      .map(([id, name, color]) => ({ id, name, desc: 'ボディの色。見た目だけで性能は変わらない', mod: {}, color })),
+  ] },
+  wheel: { label: 'ホイール', items: [ // 見た目だけ
+    { id: 'spoke10', name: '10 本スポーク', desc: 'シルバーの細い 10 本スポーク。見た目だけ', mod: {}, color: '#c9ced3' },
+    { id: 'gold6', name: 'ゴールド 6 本', desc: '金色の太い 6 本スポーク。見た目だけ', mod: {}, color: '#d4a72c' },
+    { id: 'white5', name: 'ホワイト 5 本', desc: 'ラリー風の白い 5 本スポーク。見た目だけ', mod: {}, color: '#f2f2f2' },
+    { id: 'mesh', name: 'メッシュ', desc: '細いスポークが網目状に並ぶクラシックなデザイン。見た目だけ', mod: {}, color: '#d5d9dd' },
+    { id: 'deep', name: 'ディープリム', desc: '磨いたリムと黒いスポーク。見た目だけ', mod: {}, color: '#1b1d20' },
+    { id: 'bronze', name: 'ブロンズ 7 本', desc: 'ブロンズの鍛造 7 本スポーク。見た目だけ', mod: {}, color: '#9a6b3a' },
+    { id: 'black10', name: 'ブラック 10 本', desc: 'マットブラックの 10 本スポーク。見た目だけ', mod: {}, color: '#25282c' },
+    { id: 'aero', name: 'エアロカバー', desc: '空力カバー付きのホイール。見た目だけ', mod: {}, color: '#5c636b' },
+  ] },
   light: { label: 'ライト', items: [ // 見た目だけ（夜のコースで路面を照らす色が変わる）
     { id: 'halogen', name: 'ハロゲン', desc: '暖かみのある電球色。見た目だけで性能は変わらない', mod: {}, color: 0xffe2a8 },
     { id: 'hid', name: 'HID', desc: '青白くシャープな光。見た目だけ', mod: {}, color: 0xdfeaff },
@@ -371,7 +387,9 @@ const PARTS = {
   ] },
 };
 const PART_CATS = Object.keys(PARTS);
-const DEFAULT_PARTS = { tyre: 'sport', body: 'std', engine: 'std', muffler: 'std', light: 'halogen' };
+const partItem = (cat, id) => PARTS[cat].items.find((i) => i.id === id);
+const paintColor = (parts) => (partItem('paint', parts.paint) || PARTS.paint.items[0]).color;
+const DEFAULT_PARTS = { tyre: 'sport', body: 'std', engine: 'std', muffler: 'std', paint: 'red', wheel: 'spoke10', light: 'halogen' };
 const MUL_KEYS = ['grip', 'off', 'offDrag', 'roll', 'drag', 'mass', 'bump', 'power', 'low', 'high', 'loud'];
 function makeTune(parts, modelId = 'hayate') {
   const t = { grip: 1, off: 1, offDrag: 1, roll: 1, drag: 1, mass: 1, bump: 1, power: 1, low: 1, high: 1, loud: 1, tyreDragV: 0, down: 0, roughDrag: 0, turbo: 0, pops: 0, rev: 0, cyl: 4 };
@@ -1166,6 +1184,7 @@ function startRace(byUser = true) {
   });
   game.player = game.cars.find((c) => c.isPlayer);
   game.player.parts = { ...playerParts };
+  game.player.color = paintColor(playerParts);
   game.player.model = playerModel;
   game.player.tune = makeTune(playerParts, playerModel);
   game.player.body = playerBody;
@@ -2231,10 +2250,14 @@ const tyreGeo = (() => {
 })();
 // ホイールの柄（タイヤのパーツごと）
 const WHEEL_STYLES = {
-  sport: { rim: '#c9ced3', spoke: '#d5dade', n: 10, sw: 8 },
-  hgrip: { rim: '#d4a72c', spoke: '#e0b53a', n: 6, sw: 12 },
-  rally: { rim: '#f2f2f2', spoke: '#ffffff', n: 5, sw: 20 },
-  eco: { rim: '#4a4f55', spoke: null, n: 0, sw: 0 },
+  spoke10: { rim: '#c9ced3', spoke: '#d5dade', n: 10, sw: 8 },
+  gold6: { rim: '#d4a72c', spoke: '#e0b53a', n: 6, sw: 12 },
+  white5: { rim: '#f2f2f2', spoke: '#ffffff', n: 5, sw: 20 },
+  mesh: { rim: '#d9dde1', spoke: '#cfd4d9', n: 24, sw: 3, cross: true },
+  deep: { rim: '#eef0f2', spoke: '#1b1d20', n: 5, sw: 14, lip: 12 },
+  bronze: { rim: '#8a5d30', spoke: '#a4743f', n: 7, sw: 13 },
+  black10: { rim: '#2b2e33', spoke: '#25282c', n: 10, sw: 8 },
+  aero: { rim: '#4a4f55', spoke: null, n: 0, sw: 0 },
 };
 const wheelFaceMats = {};
 for (const [id, st] of Object.entries(WHEEL_STYLES)) {
@@ -2242,12 +2265,17 @@ for (const [id, st] of Object.entries(WHEEL_STYLES)) {
     g.fillStyle = '#151618'; g.fillRect(0, 0, w, h);
     g.translate(w / 2, h / 2);
     g.fillStyle = st.rim; g.beginPath(); g.arc(0, 0, 62, 0, 7); g.fill();
-    g.fillStyle = '#2a2d31'; g.beginPath(); g.arc(0, 0, 54, 0, 7); g.fill();
+    g.fillStyle = '#2a2d31'; g.beginPath(); g.arc(0, 0, 54 - (st.lip || 0), 0, 7); g.fill();
     g.fillStyle = '#7d8187'; g.beginPath(); g.arc(0, 0, 44, 0, 7); g.fill(); // 奥のディスク
     g.fillStyle = '#c81e1e'; g.fillRect(-46, -20, 14, 40);                   // キャリパー
     if (st.spoke) {
       g.fillStyle = st.spoke;
-      for (let k = 0; k < st.n; k++) { g.save(); g.rotate(k * Math.PI * 2 / st.n); g.fillRect(-st.sw / 2, 10, st.sw, 46); g.restore(); }
+      const len = 46 - (st.lip || 0);
+      for (let k = 0; k < st.n; k++) {
+        g.save(); g.rotate(k * Math.PI * 2 / st.n);
+        if (st.cross) { g.rotate(0.35); g.fillRect(-st.sw / 2, 10, st.sw, len); g.rotate(-0.7); } // メッシュ：交差するスポーク
+        g.fillRect(-st.sw / 2, 10, st.sw, len); g.restore();
+      }
       g.beginPath(); g.arc(0, 0, 14, 0, 7); g.fill();
     } else { // エコ：空力カバー
       g.fillStyle = '#5c636b'; g.beginPath(); g.arc(0, 0, 54, 0, 7); g.fill();
@@ -2261,7 +2289,7 @@ for (const [id, st] of Object.entries(WHEEL_STYLES)) {
 const wheelFaceGeo = new THREE.CircleGeometry(0.235 * U, 14);
 const tyreMat = new THREE.MeshLambertMaterial({ color: 0x1c1c1e, side: THREE.DoubleSide });
 
-function makeWheel(outward, tyreId = 'sport') {
+function makeWheel(outward, tyreId = 'sport', wheelId = 'spoke10') {
   const spin = new THREE.Group();
   const vis = new THREE.Group();
   vis.scale.z = outward; // 左右で外側の向きを反転
@@ -2270,7 +2298,7 @@ function makeWheel(outward, tyreId = 'sport') {
   if (tyreId === 'rally') tyre.scale.set(1.04, 1.04, 1.2);       // ゴツい太めのタイヤ
   if (tyreId === 'hgrip') tyre.scale.set(1, 1, 1.12);            // 幅広
   vis.add(tyre);
-  const face = new THREE.Mesh(wheelFaceGeo, wheelFaceMats[tyreId] || wheelFaceMats.sport);
+  const face = new THREE.Mesh(wheelFaceGeo, wheelFaceMats[wheelId] || wheelFaceMats.spoke10);
   face.position.z = 0.1 * U * tyre.scale.z;
   vis.add(face);
   return spin;
@@ -2637,7 +2665,7 @@ function makeCarMesh(car, target = scene, onTexReady = null) {
     const pivot = new THREE.Group();
     pivot.position.set(x, CAR.wheelR, z);
     root.add(pivot);
-    const w = makeWheel(z > 0 ? 1 : -1, parts.tyre);
+    const w = makeWheel(z > 0 ? 1 : -1, parts.tyre, parts.wheel);
     pivot.add(w);
     wheels.push(w);
     if (front) steerPivots.push(pivot);
@@ -2866,7 +2894,7 @@ const garage = {
 
 function garageRebuild() {
   if (garage.mesh) disposeCarMesh(garage.mesh);
-  garage.mesh = makeCarMesh({ id: 0, color: COLORS[0], model: playerModel, parts: playerParts, body: playerBody }, garage.scene);
+  garage.mesh = makeCarMesh({ id: 0, color: paintColor(playerParts), model: playerModel, parts: playerParts, body: playerBody }, garage.scene);
   const m = modelById(playerModel);
   document.getElementById('gname').innerHTML = `<b>${m.maker}</b> ${m.name}`;
   garage.mesh.root.position.y = 0.12 * U;
@@ -2949,7 +2977,8 @@ function renderGarageList() {
     return;
   }
   const cat = PARTS[garage.tab];
-  list.innerHTML = cat.items.map((it) => `<button class="gpart ${playerParts[garage.tab] === it.id ? 'on' : ''}" data-part="${it.id}"><b>${it.name}</b><span>${it.desc}</span></button>`).join('');
+  const sw = (it) => it.color != null ? `<i class="gsw" style="background:${typeof it.color === 'number' ? '#' + it.color.toString(16).padStart(6, '0') : it.color}"></i>` : '';
+  list.innerHTML = cat.items.map((it) => `<button class="gpart ${playerParts[garage.tab] === it.id ? 'on' : ''}" data-part="${it.id}"><b>${sw(it)}${it.name}</b><span>${it.desc}</span></button>`).join('');
 }
 // ガレージの音：ドアの開け閉め、アイドリング（車種で変わる）、パーツ交換の音
 function garageIdle() {
@@ -2958,7 +2987,7 @@ function garageIdle() {
 }
 function garagePartSound(cat) {
   if (garage.fx) garage.fx.stop(0.2);
-  const pick = { tyre: ['gear', 0.5], body: ['hatch', 0.5], engine: ['rev', 0.55, 4], muffler: ['rev', 0.55, 4], light: ['blinker', 0.6, 1.5] }[cat];
+  const pick = { tyre: ['gear', 0.5], body: ['hatch', 0.5], engine: ['rev', 0.55, 4], muffler: ['rev', 0.55, 4], light: ['blinker', 0.6, 1.5], wheel: ['gear', 0.5], paint: ['door_close', 0.4] }[cat];
   if (!pick) return;
   garage.fx = samples.play(pick[0], { vol: pick[1], dur: pick[2] });
 }
@@ -2986,7 +3015,7 @@ function closeGarage() {
   // コース上の自分の車も作り直す
   const p = game.player;
   if (p) {
-    p.parts = { ...playerParts }; p.model = playerModel; p.tune = makeTune(playerParts, playerModel); p.body = playerBody;
+    p.parts = { ...playerParts }; p.color = paintColor(playerParts); p.model = playerModel; p.tune = makeTune(playerParts, playerModel); p.body = playerBody;
     const m = carMeshes.get(p.id);
     if (m) { disposeCarMesh(m); carMeshes.delete(p.id); }
   }

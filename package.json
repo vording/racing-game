@@ -1,0 +1,9 @@
+{
+  "name": "turbo-circuit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ブラウザで遊べる 3D レーシングゲーム（ビルド不要の静的サイト）",
+  "engines": {
+    "node": "24.x"
+  }
+}
