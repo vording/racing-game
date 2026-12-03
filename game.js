@@ -747,7 +747,8 @@ let W = 0, H = 0, DPR = 1;
 
 // 色指定（#rrggbb）を sRGB として正しく扱う
 THREE.ColorManagement.legacyMode = false;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true });
+// アンチエイリアス（MSAA）でポリゴンの縁のギザギザを抑える（PS2 のフリッカーフィルタ相当）
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
 renderer.outputEncoding = THREE.sRGBEncoding;
 
 const scene = new THREE.Scene();
@@ -764,13 +765,13 @@ scene.add(sun);
 
 // ---- 画質モード（PS1 / PS2 / HD）----
 const GFX_MODES = {
-  PS1: { lines: 240, hudLines: 480, snap: 1, affine: 0.85, colorLevels: 31, fog: [110, 600], nearest: true, flare: false, shine: 0.1 },
-  PS2: { lines: 448, hudLines: 720, snap: 0, affine: 0, colorLevels: 63, fog: [200, 1300], nearest: false, flare: true, shine: 0.32 },
+  PS1: { lines: 288, hudLines: 0, snap: 1, affine: 0.85, colorLevels: 31, fog: [110, 600], nearest: true, flare: false, shine: 0.1 },
+  PS2: { lines: 540, hudLines: 0, snap: 0, affine: 0, colorLevels: 63, fog: [200, 1300], nearest: false, flare: true, shine: 0.32 },
   HD: { lines: 0, hudLines: 0, snap: 0, affine: 0, colorLevels: 0, fog: [350, 2000], nearest: false, flare: true, shine: 0.32 },
 };
 const GFX_ORDER = ['PS1', 'PS2', 'HD'];
-let gfxName = 'PS1';
-try { const saved = localStorage.getItem('turbo-gfx'); if (GFX_MODES[saved]) gfxName = saved; } catch (e) { /* 無視 */ }
+let gfxName = 'PS2';
+try { const saved = localStorage.getItem('turbo-gfx2'); if (GFX_MODES[saved]) gfxName = saved; } catch (e) { /* 無視 */ }
 const RETRO_UNIFORMS = {
   uSnap: { value: 1 },
   uSnapRes: { value: new THREE.Vector2(320, 240) },
@@ -848,9 +849,10 @@ function applyGfx() {
     t.needsUpdate = true;
   }
   for (const [m, k] of shinyMats) m.reflectivity = g.shine * k;
-  canvas.style.imageRendering = g.lines ? 'pixelated' : 'auto';
-  hud.style.imageRendering = g.hudLines ? 'pixelated' : 'auto';
-  try { localStorage.setItem('turbo-gfx', gfxName); } catch (e) { /* 無視 */ }
+  // 低解像度の画面はドットのまま拡大せず、ブラウン管のようになめらかに拡大する
+  canvas.style.imageRendering = 'auto';
+  hud.style.imageRendering = 'auto';
+  try { localStorage.setItem('turbo-gfx2', gfxName); } catch (e) { /* 無視 */ }
   resize();
 }
 addEventListener('keydown', (e) => {
