@@ -200,6 +200,7 @@ const PHYS = {
   mu: 1.35,                    // タイヤのグリップ（スポーツタイヤ相当）
   driftMu: 0.45,
   steerMax: 0.55,              // 最大舵角（rad）
+  turnAssist: 1.4,             // プレイヤーだけ曲がるときのグリップを上げる（ゲームとしての曲がりやすさ）
 };
 const SURFACES = {
   asphalt: { mu: 1, drag: 0, rough: 0 },
@@ -287,14 +288,15 @@ function updateCar(car, dt, raceTime, frozen) {
   // ハンドル（入力をなめらかに。速度が上がるほど舵角は小さく）
   let target = inp.steer;
   if (!target) target = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-  const rate = car.isPlayer ? (target === 0 ? 5 : 3.2) : 6;
+  const rate = car.isPlayer ? (target === 0 ? 9 : 7) : 6; // ハンドルの切れる速さ（rad ではなく入力の割合/秒）
   car.steer += Math.max(-rate * dt, Math.min(rate * dt, target - car.steer));
   const delta = car.steer * steerLimit(vf);
 
   // ヨー（自転車モデル）。グリップの限界を超えて曲がれない＝アンダーステア
   let yaw = vf * Math.tan(delta) / CAR.wheelbase;
   const drifting = inp.drift && v > 12 * U;
-  const yawLimit = mu * G / Math.max(v, 1);
+  const muTurn = mu * (car.isPlayer ? PHYS.turnAssist : 1);
+  const yawLimit = muTurn * G / Math.max(v, 1);
   if (drifting) yaw = Math.max(-yawLimit * 2.4, Math.min(yawLimit * 2.4, yaw * 1.6));
   else yaw = Math.max(-yawLimit * 1.04, Math.min(yawLimit * 1.04, yaw));
   car.angle += yaw * dt;
@@ -306,7 +308,7 @@ function updateCar(car, dt, raceTime, frozen) {
   vf = wx * nfx + wy * nfy;
   vr = -wx * nfy + wy * nfx;
   // タイヤが出せる横方向の力（μg）の分だけ横滑りを打ち消す
-  const latMu = drifting ? PHYS.driftMu * surf.mu : mu;
+  const latMu = drifting ? PHYS.driftMu * surf.mu : muTurn;
   const latFix = latMu * G * dt;
   vr = Math.abs(vr) <= latFix ? 0 : vr - Math.sign(vr) * latFix;
   if (drifting) vf -= Math.sign(vf) * 1.2 * U * dt;
