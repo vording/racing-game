@@ -204,8 +204,9 @@ const PHYS = {
 const SURFACES = {
   asphalt: { mu: 1, drag: 0, rough: 0 },
   kerb: { mu: 0.95, drag: 0, rough: 0.6 },
-  grass: { mu: 0.55, drag: 2.5 * U, dragV: 0.6, rough: 0.4 },
-  gravel: { mu: 0.45, drag: 6 * U, dragV: 1.6, rough: 1 },
+  // 抵抗は主に速度に比例：速いと大きく減速するが、低速からは自力で抜け出せる
+  grass: { mu: 0.7, drag: 0.5 * U, dragV: 0.2, rough: 0.4 },    // 最高 約 80km/h
+  gravel: { mu: 0.6, drag: 1 * U, dragV: 0.35, rough: 1 },      // 最高 約 35km/h
 };
 const GEAR_TOP_KMH = [62, 100, 138, 176, 214, 260];
 
