@@ -247,17 +247,54 @@ function collideCars(cars) {
   }
 }
 
+// ===== 障害物（観客席・柱・木）=====
+// { type: 'circle', x, y, r } または { type: 'box', x, y, angle, hw, hh }（hw: 前後方向の半分, hh: 横方向の半分）
+const obstacles = [];
+function collideObstacles(car) {
+  for (const o of obstacles) {
+    let nx, ny, dist;
+    if (o.type === 'circle') {
+      const dx = car.x - o.x, dy = car.y - o.y;
+      if (Math.abs(dx) > o.r + CAR_RADIUS || Math.abs(dy) > o.r + CAR_RADIUS) continue;
+      dist = Math.hypot(dx, dy);
+      if (dist >= o.r + CAR_RADIUS || dist === 0) continue;
+      nx = dx / dist; ny = dy / dist;
+      dist -= o.r;
+    } else {
+      const c = Math.cos(o.angle), s = Math.sin(o.angle);
+      const dx = car.x - o.x, dy = car.y - o.y;
+      const lx = dx * c + dy * s, ly = -dx * s + dy * c;
+      const qx = Math.max(-o.hw, Math.min(o.hw, lx)), qy = Math.max(-o.hh, Math.min(o.hh, ly));
+      let ex = lx - qx, ey = ly - qy;
+      dist = Math.hypot(ex, ey);
+      if (dist >= CAR_RADIUS) continue;
+      if (dist === 0) { // 中に入り込んだ場合は一番近い辺から外へ
+        const px = o.hw - Math.abs(lx), py = o.hh - Math.abs(ly);
+        if (px < py) { ex = Math.sign(lx) || 1; ey = 0; dist = -px; } else { ex = 0; ey = Math.sign(ly) || 1; dist = -py; }
+      } else { ex /= dist; ey /= dist; }
+      nx = ex * c - ey * s; ny = ex * s + ey * c;
+    }
+    const push = CAR_RADIUS - dist;
+    car.x += nx * push; car.y += ny * push;
+    const vn = car.vx * nx + car.vy * ny;
+    if (vn < 0) {
+      car.vx -= nx * vn * 1.3; car.vy -= ny * vn * 1.3;
+      car.vx *= 0.85; car.vy *= 0.85;
+      if (car.isPlayer) sound.bump(Math.min(1, -vn / 300));
+    }
+  }
+}
+
 // ===== ブレーキ痕 =====
-const skids = [];
 function addSkid(car) {
-  const back = 12;
+  const back = 13;
   const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
   const cx = car.x - fx * back, cy = car.y - fy * back;
-  const w = 9;
+  const w = 11;
   const L = [cx - fy * w, cy + fx * w], R = [cx + fy * w, cy - fx * w];
   if (car.lastSkid) {
-    skids.push([car.lastSkid[0], L, car.lastSkid[1], R]);
-    if (skids.length > 1500) skids.shift();
+    pushSkidQuad(car.lastSkid[0], L);
+    pushSkidQuad(car.lastSkid[1], R);
   }
   car.lastSkid = [L, R];
 }
@@ -332,10 +369,11 @@ function loadBest() { try { return parseFloat(localStorage.getItem('turbo-best-l
 function saveBest(t) { try { localStorage.setItem('turbo-best-lap', String(t)); } catch (e) { /* 保存できない環境では無視 */ } }
 let bestLap = loadBest();
 
-function startRace() {
-  if (!sound.ctx) sound.init();
+function startRace(byUser = true) {
+  if (byUser && !sound.ctx) sound.init();
   if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
-  skids.length = 0;
+  clearSkids();
+  for (const m of carMeshes.values()) m.root.visible = true;
   const N = track.N;
   game.cars = [];
   // スターティンググリッド（プレイヤーは最後尾）
@@ -351,7 +389,7 @@ function startRace() {
   game.lastBeep = 4;
   game.finishedCount = 0;
   game.state = 'countdown';
-  game.camX = game.player.x; game.camY = game.player.y;
+  game.camAngle = game.player.angle;
   document.getElementById('overlay').classList.add('hidden');
 }
 
@@ -371,7 +409,7 @@ function finishRace() {
   document.getElementById('overlay').classList.remove('hidden');
 }
 
-document.getElementById('start').addEventListener('click', startRace);
+document.getElementById('start').addEventListener('click', () => startRace());
 
 function rankCompare(a, b) {
   if (a.finished && b.finished) return a.place - b.place;
@@ -409,6 +447,7 @@ function update(dt) {
     updateCar(car, dt, game.time);
   }
   collideCars(game.cars);
+  for (const car of game.cars) collideObstacles(car);
 
   if (game.state === 'race' && p.finished) {
     game.resultDelay = (game.resultDelay ?? 1.5) - dt;
@@ -417,127 +456,410 @@ function update(dt) {
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
   if (game.state === 'race') sound.engine(p.speed, p.input.up);
 
-  // カメラ（少し進行方向を先読み、速度でズーム）
-  const lookX = p.x + p.vx * 0.35, lookY = p.y + p.vy * 0.35;
-  const k = 1 - Math.exp(-5 * dt);
-  game.camX += (lookX - game.camX) * k;
-  game.camY += (lookY - game.camY) * k;
-  const targetZoom = 1.15 - Math.min(0.35, p.speed / PHYS.maxSpeed * 0.35);
-  game.zoom += (targetZoom - game.zoom) * (1 - Math.exp(-2 * dt));
 }
 
-// ===== 描画 =====
+// ===== 3D 描画（Three.js）=====
+// 2D の座標 (x, y) を 3D の (x, z) に対応させる。y 軸が上。
 const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
+const hud = document.getElementById('hud');
+const hctx = hud.getContext('2d');
+const ctx = hctx; // HUD 描画用
 let W = 0, H = 0, DPR = 1;
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputEncoding = THREE.sRGBEncoding;
+
+const SKY = 0x8ec5ea;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 1400, 5200);
+
+const camera = new THREE.PerspectiveCamera(65, 1, 2, 9000);
+
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a6b3a, 0.75));
+const sun = new THREE.DirectionalLight(0xfff3dd, 0.9);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -450, right: 450, top: 450, bottom: -450, near: 10, far: 2000 });
+sun.shadow.bias = -0.0005;
+scene.add(sun, sun.target);
+
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
   W = innerWidth; H = innerHeight;
-  canvas.width = W * DPR; canvas.height = H * DPR;
+  renderer.setPixelRatio(DPR);
+  renderer.setSize(W, H, false);
+  hud.width = W * DPR; hud.height = H * DPR;
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
 resize();
 
+// ---- テクスチャ（Canvas で生成）----
+function canvasTexture(w, h, draw, repeat = true) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.encoding = THREE.sRGBEncoding;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+function noise(g, w, h, base, amount, n) {
+  g.fillStyle = base; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < n; i++) {
+    const v = Math.random() * amount;
+    g.fillStyle = Math.random() < 0.5 ? `rgba(255,255,255,${v})` : `rgba(0,0,0,${v})`;
+    g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+  }
+}
+const roadTex = canvasTexture(256, 256, (g, w, h) => {
+  noise(g, w, h, '#53575c', 0.12, 6000);
+  g.fillStyle = 'rgba(255,255,255,.85)';
+  g.fillRect(w / 2 - 3, 0, 6, h / 2);           // センターの破線
+  g.fillRect(8, 0, 5, h); g.fillRect(w - 13, 0, 5, h); // 白線
+});
+const curbTex = canvasTexture(16, 64, (g, w, h) => {
+  g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#d62828'; g.fillRect(0, 0, w, h / 2);
+});
+const grassTex = canvasTexture(256, 256, (g, w, h) => {
+  noise(g, w, h, '#4b8a43', 0.1, 9000);
+  g.fillStyle = 'rgba(255,255,255,.04)';
+  g.fillRect(0, 0, w / 2, h);
+});
+grassTex.repeat.set(70, 70);
+const checkerTex = canvasTexture(64, 64, (g, w, h) => {
+  const s = 8;
+  for (let i = 0; i < w / s; i++) for (let j = 0; j < h / s; j++) {
+    g.fillStyle = (i + j) % 2 ? '#111' : '#fff'; g.fillRect(i * s, j * s, s, s);
+  }
+});
+
+// ---- 地面 ----
+const center = { x: (track.bounds.minX + track.bounds.maxX) / 2, y: (track.bounds.minY + track.bounds.maxY) / 2 };
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(14000, 14000), new THREE.MeshLambertMaterial({ map: grassTex }));
+ground.rotation.x = -Math.PI / 2;
+ground.position.set(center.x, 0, center.y);
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ---- コースに沿った帯状メッシュ ----
+function makeStrip(offA, offB, y, vLen, mat) {
+  const { pts, tangents, N } = track;
+  const pos = [], uv = [], idx = [];
+  for (let i = 0; i <= N; i++) {
+    const p = pts[i % N], a = tangents[i % N];
+    const rx = -Math.sin(a), ry = Math.cos(a);
+    pos.push(p[0] + rx * offA, y, p[1] + ry * offA, p[0] + rx * offB, y, p[1] + ry * offB);
+    const v = (i * SAMPLE_SPACING) / vLen;
+    uv.push(0, v, 1, v);
+    if (i < N) { const k = i * 2; idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, mat);
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+const roadMat = new THREE.MeshLambertMaterial({ map: roadTex, side: THREE.DoubleSide });
+const curbMat = new THREE.MeshLambertMaterial({ map: curbTex, side: THREE.DoubleSide });
+makeStrip(-ROAD_HALF, ROAD_HALF, 0.6, 200, roadMat);
+makeStrip(-ROAD_HALF - 12, -ROAD_HALF, 0.4, 48, curbMat);
+makeStrip(ROAD_HALF, ROAD_HALF + 12, 0.4, 48, curbMat);
+
+// ---- スタートライン・ゲート ----
+(function startGate() {
+  const p = track.pts[0], a = track.tangents[0];
+  const line = new THREE.Mesh(new THREE.PlaneGeometry(16, ROAD_HALF * 2), new THREE.MeshLambertMaterial({ map: checkerTex }));
+  checkerTex.repeat.set(1, 6);
+  line.rotation.set(-Math.PI / 2, 0, a); // PlaneGeometry は XY 平面
+  line.rotation.order = 'YXZ';
+  line.rotation.set(-Math.PI / 2, -a, 0, 'YXZ');
+  line.position.set(p[0], 0.9, p[1]);
+  line.receiveShadow = true;
+  scene.add(line);
+
+  const gate = new THREE.Group();
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x333a44, roughness: 0.6 });
+  for (const s of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(6, 70, 6), postMat);
+    post.position.set(0, 35, s * (ROAD_HALF + 20));
+    post.castShadow = true;
+    const off = s * (ROAD_HALF + 20);
+    obstacles.push({ type: 'circle', x: p[0] - Math.sin(a) * off, y: p[1] + Math.cos(a) * off, r: 5 });
+    gate.add(post);
+  }
+  const bannerTex = canvasTexture(512, 64, (g, w, h) => {
+    g.fillStyle = '#c0392b'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#ffd23f'; g.font = 'bold italic 44px system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('TURBO CIRCUIT', w / 2, h / 2 + 2);
+  }, false);
+  const banner = new THREE.Mesh(new THREE.BoxGeometry(4, 16, ROAD_HALF * 2 + 46),
+    [postMat, postMat, postMat, postMat, new THREE.MeshBasicMaterial({ map: bannerTex }), new THREE.MeshBasicMaterial({ map: bannerTex })]);
+  // BoxGeometry の ±X 面にバナーを貼る。テキストの向きを合わせるため面を回転
+  banner.rotation.y = Math.PI / 2;
+  const bannerHolder = new THREE.Group();
+  bannerHolder.add(banner);
+  bannerHolder.rotation.y = -Math.PI / 2;
+  bannerHolder.position.y = 70;
+  banner.castShadow = true;
+  gate.add(bannerHolder);
+  gate.position.set(p[0], 0, p[1]);
+  gate.rotation.y = -a;
+  scene.add(gate);
+
+  // 観客席
+  const standMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.8 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x2a6fdb, roughness: 0.7 });
+  const stand = new THREE.Group();
+  for (let i = 0; i < 5; i++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(360, 10 + i * 10, 18), i % 2 ? seatMat : standMat);
+    step.position.set(0, (10 + i * 10) / 2, i * 18);
+    step.castShadow = step.receiveShadow = true;
+    stand.add(step);
+  }
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(380, 4, 110), standMat);
+  roof.position.set(0, 90, 40);
+  roof.castShadow = true;
+  stand.add(roof);
+  // コースの左側（進行方向に対して）に配置
+  const side = -(ROAD_HALF + 45);
+  stand.position.set(p[0] - Math.sin(a) * side - Math.cos(a) * 60, 0, p[1] + Math.cos(a) * side - Math.sin(a) * 60);
+  stand.rotation.y = -a + Math.PI;
+  scene.add(stand);
+  game.standPos = { x: stand.position.x, y: stand.position.z };
+  // 当たり判定（段の奥行き 0〜81 を、コースから離れる向きに）
+  const mid = 36;
+  obstacles.push({
+    type: 'box', angle: a, hw: 182, hh: 46,
+    x: stand.position.x + Math.sin(a) * mid, y: stand.position.z - Math.cos(a) * mid,
+  });
+})();
+
+// ---- 木と山 ----
+(function scenery() {
+  const { pts, N } = track;
+  const clearance = (x, y) => {
+    let best = Infinity;
+    for (let i = 0; i < N; i += 2) best = Math.min(best, (pts[i][0] - x) ** 2 + (pts[i][1] - y) ** 2);
+    return Math.sqrt(best);
+  };
+  const spots = [];
+  const { minX, minY, maxX, maxY } = track.bounds;
+  let tries = 0;
+  while (spots.length < 420 && tries++ < 6000) {
+    const x = minX - 900 + Math.random() * (maxX - minX + 1800);
+    const y = minY - 900 + Math.random() * (maxY - minY + 1800);
+    if (clearance(x, y) < ROAD_HALF + 70) continue;
+    if (game.standPos && Math.hypot(x - game.standPos.x, y - game.standPos.y) < 280) continue;
+    spots.push([x, y, 0.7 + Math.random() * 0.8]);
+  }
+  const trunkGeo = new THREE.CylinderGeometry(3, 4.5, 20, 6); trunkGeo.translate(0, 10, 0);
+  const leafGeo = new THREE.ConeGeometry(20, 56, 7); leafGeo.translate(0, 46, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: 0x6b4a2b }), spots.length);
+  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshLambertMaterial({ color: 0x2f6b34 }), spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
+  const col = new THREE.Color();
+  spots.forEach(([x, y, k], i) => {
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6);
+    s.set(k, k, k); v.set(x, 0, y);
+    m.compose(v, q, s);
+    trunks.setMatrixAt(i, m);
+    leaves.setMatrixAt(i, m);
+    leaves.setColorAt(i, col.setHSL(0.3 + Math.random() * 0.06, 0.45, 0.25 + Math.random() * 0.1));
+  });
+  trunks.castShadow = leaves.castShadow = true;
+  for (const [x, y, k] of spots) obstacles.push({ type: 'circle', x, y, r: 6 * k });
+  scene.add(trunks, leaves);
+
+  const mountMat = new THREE.MeshLambertMaterial({ color: 0x6f8f72, flatShading: true });
+  const snowMat = new THREE.MeshLambertMaterial({ color: 0xf2f5f7, flatShading: true });
+  for (let i = 0; i < 18; i++) {
+    const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.2;
+    const r = 3300 + Math.random() * 600;
+    const h = 500 + Math.random() * 700, rad = 600 + Math.random() * 400;
+    const mt = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mountMat);
+    mt.position.set(center.x + Math.cos(ang) * r, h / 2, center.y + Math.sin(ang) * r);
+    mt.rotation.y = Math.random() * 3;
+    scene.add(mt);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.25, h * 0.25, 7), snowMat);
+    cap.position.set(0, h * 0.375 + 1, 0);
+    mt.add(cap);
+  }
+})();
+
+// ---- 車のモデル ----
+const wheelGeo = new THREE.CylinderGeometry(6, 6, 5, 14);
+wheelGeo.rotateX(Math.PI / 2);
+const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
+const rimMat = new THREE.MeshStandardMaterial({ color: 0xbfc5cc, metalness: 0.6, roughness: 0.3 });
+const rimGeo = new THREE.CylinderGeometry(3, 3, 5.4, 8); rimGeo.rotateX(Math.PI / 2);
+const glassMat = new THREE.MeshStandardMaterial({ color: 0x1b2433, roughness: 0.15, metalness: 0.5 });
+const lightMat = new THREE.MeshBasicMaterial({ color: 0xfff6d0 });
+const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+
+function makeCarMesh(color) {
+  const root = new THREE.Group();     // 位置・向き
+  const body = new THREE.Group();     // 傾き（ロール・ピッチ）
+  root.add(body);
+  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.3 });
+  const add = (geo, mat, x, y, z, parent = body) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z); m.castShadow = true;
+    parent.add(m);
+    return m;
+  };
+  add(new THREE.BoxGeometry(44, 8, 22), paint, 0, 9, 0);           // 車体下部
+  add(new THREE.BoxGeometry(16, 3, 20), paint, 13, 13.5, 0);       // ボンネット
+  add(new THREE.BoxGeometry(20, 8, 18), glassMat, -3, 17, 0);      // キャビン（ガラス）
+  add(new THREE.BoxGeometry(14, 1.5, 17), paint, -4, 21.5, 0);     // ルーフ
+  add(new THREE.BoxGeometry(4, 1.5, 24), paint, -21, 19, 0);       // リアウイング
+  add(new THREE.BoxGeometry(2, 6, 2), paint, -21, 15, -8);
+  add(new THREE.BoxGeometry(2, 6, 2), paint, -21, 15, 8);
+  add(new THREE.BoxGeometry(1, 3, 5), lightMat, 22.2, 10, -7);
+  add(new THREE.BoxGeometry(1, 3, 5), lightMat, 22.2, 10, 7);
+  add(new THREE.BoxGeometry(1, 3, 6), tailMat, -22.2, 10, -7);
+  add(new THREE.BoxGeometry(1, 3, 6), tailMat, -22.2, 10, 7);
+  add(new THREE.BoxGeometry(45, 1.2, 4), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }), 0, 13.2, 0); // ストライプ
+
+  const wheels = [], steerPivots = [];
+  for (const [x, z, front] of [[13, -11, true], [13, 11, true], [-13, -11, false], [-13, 11, false]]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, 6, z);
+    root.add(pivot);
+    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    w.castShadow = true;
+    w.add(new THREE.Mesh(rimGeo, rimMat));
+    pivot.add(w);
+    wheels.push(w);
+    if (front) steerPivots.push(pivot);
+  }
+  scene.add(root);
+  return { root, body, wheels, steerPivots, spin: 0, roll: 0, pitch: 0, lastVf: 0 };
+}
+
+const carMeshes = new Map();
+function syncCarMeshes() {
+  for (const car of game.cars) {
+    if (!carMeshes.has(car.id)) carMeshes.set(car.id, makeCarMesh(car.color));
+  }
+}
+
+function updateCarMesh(car, dt) {
+  const m = carMeshes.get(car.id);
+  m.root.position.set(car.x, 0, car.y);
+  m.root.rotation.y = -car.angle;
+  const fx = Math.cos(car.angle), fy = Math.sin(car.angle);
+  const vf = car.vx * fx + car.vy * fy;
+  const vr = car.vx * -fy + car.vy * fx;
+  const k = 1 - Math.exp(-8 * dt);
+  const accel = dt > 0 ? (vf - m.lastVf) / dt : 0;
+  m.lastVf = vf;
+  m.roll += (Math.max(-0.12, Math.min(0.12, -vr * 0.0009 - (car.input.steer || ((car.input.right ? 1 : 0) - (car.input.left ? 1 : 0))) * Math.abs(vf) * 0.00012)) - m.roll) * k;
+  m.pitch += (Math.max(-0.05, Math.min(0.05, accel * 0.00012)) - m.pitch) * k;
+  m.body.rotation.set(m.roll, 0, m.pitch);
+  m.spin -= vf * dt / 6;
+  for (const w of m.wheels) w.rotation.z = m.spin;
+  let steer = car.input.steer;
+  if (!steer) steer = (car.input.right ? 1 : 0) - (car.input.left ? 1 : 0);
+  for (const p of m.steerPivots) p.rotation.y += (-steer * 0.45 - p.rotation.y) * k;
+}
+
+// ---- ブレーキ痕（リングバッファ）----
+const SKID_MAX = 4000;
+const skidGeo = new THREE.BufferGeometry();
+const skidPos = new Float32Array(SKID_MAX * 18);
+skidGeo.setAttribute('position', new THREE.BufferAttribute(skidPos, 3));
+skidGeo.setDrawRange(0, 0);
+const skidMesh = new THREE.Mesh(skidGeo, new THREE.MeshBasicMaterial({
+  color: 0x111111, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide,
+}));
+skidMesh.frustumCulled = false;
+scene.add(skidMesh);
+let skidHead = 0, skidCount = 0;
+function pushSkidQuad(a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 0.01 || len > 40) return;
+  const nx = (-dy / len) * 2, ny = (dx / len) * 2;
+  const y = 1.0;
+  const v = [
+    a[0] + nx, y, a[1] + ny, b[0] + nx, y, b[1] + ny, a[0] - nx, y, a[1] - ny,
+    a[0] - nx, y, a[1] - ny, b[0] + nx, y, b[1] + ny, b[0] - nx, y, b[1] - ny,
+  ];
+  skidPos.set(v, skidHead * 18);
+  skidHead = (skidHead + 1) % SKID_MAX;
+  skidCount = Math.min(SKID_MAX, skidCount + 1);
+  skidGeo.setDrawRange(0, skidCount * 6);
+  skidGeo.attributes.position.needsUpdate = true;
+}
+function clearSkids() { skidHead = 0; skidCount = 0; skidGeo.setDrawRange(0, 0); }
+
+// ---- カメラ ----
+const CAM_MODES = ['chase', 'far', 'hood', 'top'];
+game.camMode = 0;
+game.camAngle = 0;
+game.titleT = 0;
+const camPos = new THREE.Vector3();
+const camLook = new THREE.Vector3();
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyC') game.camMode = (game.camMode + 1) % CAM_MODES.length;
+});
+canvas.addEventListener('dblclick', () => { game.camMode = (game.camMode + 1) % CAM_MODES.length; });
+
+function updateCamera(dt) {
+  const p = game.player;
+  const spd = p.speed;
+  if (game.state === 'title') {
+    game.titleT += dt * 0.15;
+    const r = 230;
+    camPos.set(p.x + Math.cos(game.titleT) * r, 150, p.y + Math.sin(game.titleT) * r);
+    camera.position.copy(camPos);
+    camera.lookAt(p.x, 10, p.y);
+    camera.fov = 60; camera.updateProjectionMatrix();
+    return;
+  }
+  game.camAngle += angleDiff(p.angle, game.camAngle) * (1 - Math.exp(-4 * dt));
+  const ca = game.camAngle, fx = Math.cos(ca), fy = Math.sin(ca);
+  const mode = CAM_MODES[game.camMode];
+  let dist, height, ahead, lookH, snap = 1 - Math.exp(-10 * dt);
+  if (mode === 'chase') { dist = 95 + spd * 0.05; height = 42; ahead = 60; lookH = 12; }
+  else if (mode === 'far') { dist = 190 + spd * 0.08; height = 95; ahead = 80; lookH = 0; }
+  else if (mode === 'hood') { dist = -2; height = 19; ahead = 120; lookH = 14; snap = 1; }
+  else { // top
+    camPos.set(p.x + p.vx * 0.3, 700, p.y + p.vy * 0.3 + 1);
+    camera.position.lerp(camPos, snap);
+    camera.lookAt(camera.position.x, 0, camera.position.z - 1);
+    camera.fov = 50; camera.updateProjectionMatrix();
+    return;
+  }
+  const ex = mode === 'hood' ? Math.cos(p.angle) : fx, ey = mode === 'hood' ? Math.sin(p.angle) : fy;
+  camPos.set(p.x - ex * dist, height, p.y - ey * dist);
+  camLook.set(p.x + ex * ahead, lookH, p.y + ey * ahead);
+  camera.position.lerp(camPos, snap);
+  camera.lookAt(camLook);
+  const fov = 62 + Math.min(1, spd / PHYS.maxSpeed) * 14;
+  camera.fov += (fov - camera.fov) * (1 - Math.exp(-3 * dt));
+  camera.updateProjectionMatrix();
+  // 運転席視点では自車を隠す
+  const pm = carMeshes.get(p.id);
+  if (pm) pm.root.visible = mode !== 'hood';
+}
+
+// ---- HUD（2D キャンバス）----
 const trackPath = new Path2D();
 track.pts.forEach(([x, y], i) => (i ? trackPath.lineTo(x, y) : trackPath.moveTo(x, y)));
 trackPath.closePath();
-
-function drawWorld() {
-  // 芝生
-  ctx.fillStyle = '#3e7d3a';
-  ctx.fillRect(game.camX - 3000, game.camY - 3000, 6000, 6000);
-  ctx.fillStyle = '#438a3f';
-  const s = 200;
-  const x0 = Math.floor((game.camX - W / game.zoom) / s) * s, y0 = Math.floor((game.camY - H / game.zoom) / s) * s;
-  for (let x = x0; x < game.camX + W / game.zoom; x += s)
-    for (let y = y0; y < game.camY + H / game.zoom; y += s)
-      if (((x + y) / s) % 2 === 0) ctx.fillRect(x, y, s, s);
-
-  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  // 縁石（赤白）
-  ctx.lineWidth = ROAD_HALF * 2 + 18;
-  ctx.strokeStyle = '#fff';
-  ctx.setLineDash([]);
-  ctx.stroke(trackPath);
-  ctx.strokeStyle = '#d62828';
-  ctx.setLineDash([24, 24]);
-  ctx.stroke(trackPath);
-  // 路面
-  ctx.setLineDash([]);
-  ctx.lineWidth = ROAD_HALF * 2;
-  ctx.strokeStyle = '#555a60';
-  ctx.stroke(trackPath);
-  // センターライン
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = 'rgba(255,255,255,.55)';
-  ctx.setLineDash([30, 30]);
-  ctx.stroke(trackPath);
-  ctx.setLineDash([]);
-
-  // スタートライン（チェッカー）
-  const p = track.pts[0], a = track.tangents[0];
-  ctx.save();
-  ctx.translate(p[0], p[1]);
-  ctx.rotate(a);
-  const sq = 10;
-  for (let i = -ROAD_HALF / sq; i < ROAD_HALF / sq; i++)
-    for (let j = 0; j < 2; j++) {
-      ctx.fillStyle = (i + j) % 2 === 0 ? '#fff' : '#111';
-      ctx.fillRect(j * sq - sq, i * sq, sq, sq);
-    }
-  ctx.restore();
-
-  // ブレーキ痕
-  ctx.strokeStyle = 'rgba(20,20,20,.35)';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  for (const [l0, l1, r0, r1] of skids) {
-    ctx.moveTo(l0[0], l0[1]); ctx.lineTo(l1[0], l1[1]);
-    ctx.moveTo(r0[0], r0[1]); ctx.lineTo(r1[0], r1[1]);
-  }
-  ctx.stroke();
-}
-
-function drawCar(car) {
-  ctx.save();
-  ctx.translate(car.x, car.y);
-  ctx.rotate(car.angle);
-  // 影
-  ctx.fillStyle = 'rgba(0,0,0,.3)';
-  roundRect(-20, -9, 44, 24, 6); ctx.fill();
-  // タイヤ
-  ctx.fillStyle = '#111';
-  for (const [tx, ty] of [[-14, -13], [-14, 9], [10, -13], [10, 9]]) ctx.fillRect(tx, ty, 10, 4);
-  // ボディ
-  ctx.fillStyle = car.color;
-  roundRect(-22, -11, 44, 22, 6); ctx.fill();
-  // フロントガラス・リアガラス
-  ctx.fillStyle = 'rgba(20,30,50,.85)';
-  roundRect(2, -8, 9, 16, 3); ctx.fill();
-  roundRect(-16, -7, 6, 14, 2); ctx.fill();
-  // ストライプ
-  ctx.fillStyle = 'rgba(255,255,255,.7)';
-  ctx.fillRect(12, -2, 10, 4);
-  ctx.fillRect(-10, -2, 12, 4);
-  ctx.restore();
-
-  if (car.isPlayer) {
-    ctx.fillStyle = '#ffd23f';
-    ctx.beginPath();
-    ctx.moveTo(car.x, car.y - 30); ctx.lineTo(car.x - 7, car.y - 42); ctx.lineTo(car.x + 7, car.y - 42);
-    ctx.fill();
-  }
-}
-
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
 
 function drawMinimap() {
   const { minX, minY, maxX, maxY } = track.bounds;
@@ -551,7 +873,8 @@ function drawMinimap() {
   ctx.translate(ox - minX * sc, oy - minY * sc);
   ctx.scale(sc, sc);
   ctx.lineWidth = 6 / sc;
-  ctx.strokeStyle = '#aaa';
+  ctx.strokeStyle = '#ccc';
+  ctx.lineJoin = 'round';
   ctx.stroke(trackPath);
   for (const c of game.cars) {
     ctx.fillStyle = c.color;
@@ -565,6 +888,7 @@ function drawMinimap() {
 
 function drawHUD() {
   const p = game.player;
+  if (game.state === 'title') return;
   const rank = [...game.cars].sort(rankCompare).indexOf(p) + 1;
   ctx.fillStyle = 'rgba(0,0,0,.45)';
   ctx.fillRect(12, 12, 220, 120);
@@ -581,7 +905,6 @@ function drawHUD() {
   ctx.fillText(`LAP  ${fmt(cur)}`, 24, 86);
   ctx.fillText(`BEST ${fmt(bestLap)}`, 24, 106);
 
-  // スピードメーター
   const kmh = Math.round(p.speed * 0.42);
   ctx.textAlign = 'right';
   ctx.textBaseline = 'bottom';
@@ -591,16 +914,27 @@ function drawHUD() {
   ctx.fillText(kmh, W - 70, by);
   ctx.font = 'bold 16px system-ui, sans-serif';
   ctx.fillText('km/h', W - 20, by - 8);
-  if (p.offroad && game.state === 'race') {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd23f';
-    ctx.fillText('コースアウト！', W / 2, H * 0.3);
-  }
+  ctx.textAlign = 'left';
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,.7)';
+  if (!isTouch) ctx.fillText('C：カメラ切り替え', 16, H - 16);
 
-  // カウントダウン
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (p.offroad && game.state === 'race') {
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillText('コースアウト！', W / 2, H * 0.25);
+  }
+  // 最終ラップの表示
+  if (p.lap === TOTAL_LAPS && p.lapStart != null && game.time - p.lapStart < 2.5 && !p.finished) {
+    ctx.font = 'bold italic 56px system-ui, sans-serif';
+    ctx.fillStyle = '#ffd23f';
+    ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 6;
+    ctx.strokeText('FINAL LAP', W / 2, H * 0.3);
+    ctx.fillText('FINAL LAP', W / 2, H * 0.3);
+  }
   if (game.state === 'countdown' || game.goFlash > 0) {
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     ctx.font = 'bold italic 120px system-ui, sans-serif';
     const txt = game.state === 'countdown' ? String(Math.ceil(game.countdown)) : 'GO!';
     ctx.fillStyle = game.state === 'countdown' ? '#fff' : `rgba(255,210,63,${game.goFlash})`;
@@ -610,27 +944,25 @@ function drawHUD() {
     ctx.fillText(txt, W / 2, H / 2);
   }
   if (p.finished && game.state === 'race') {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = 'bold italic 80px system-ui, sans-serif';
     ctx.fillStyle = '#ffd23f';
     ctx.fillText('FINISH!', W / 2, H / 2);
   }
 }
 
-function render() {
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.fillStyle = '#3e7d3a';
-  ctx.fillRect(0, 0, W, H);
+function render(dt) {
   if (!game.player) return;
-  ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.scale(game.zoom, game.zoom);
-  ctx.translate(-game.camX, -game.camY);
-  drawWorld();
-  for (const c of game.cars) if (!c.isPlayer) drawCar(c);
-  drawCar(game.player);
-  ctx.restore();
-  drawMinimap();
+  syncCarMeshes();
+  for (const c of game.cars) updateCarMesh(c, dt);
+  updateCamera(dt);
+  const p = game.player;
+  sun.position.set(p.x + 250, 600, p.y + 150);
+  sun.target.position.set(p.x, 0, p.y);
+  renderer.render(scene, camera);
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (game.state !== 'title') drawMinimap();
   drawHUD();
 }
 
@@ -646,13 +978,13 @@ function loop(now) {
     acc += frame;
     while (acc >= STEP) { update(STEP); acc -= STEP; }
   }
-  render();
+  render(frame);
   requestAnimationFrame(loop);
 }
 
 // タイトル画面の背景用にグリッドを並べておく
 (function preview() {
-  startRace();
+  startRace(false);
   game.state = 'title';
   document.getElementById('overlay').classList.remove('hidden');
 })();

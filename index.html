@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Turbo Circuit</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #1b2a1b; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
+  html, body { margin: 0; height: 100%; background: #8ec5ea; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #hud { position: fixed; inset: 0; pointer-events: none; }
   #overlay {
     position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: rgba(0,0,0,.55); text-align: center; gap: 12px; padding: 16px;
@@ -29,13 +30,14 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<canvas id="hud"></canvas>
 
 <div id="overlay">
   <h1>TURBO CIRCUIT</h1>
   <p id="msg">3周で1位を目指せ！<br>
     ↑ / W：アクセル　↓ / S：ブレーキ・バック<br>
     ← → / A D：ハンドル　Space：ドリフト（サイドブレーキ）<br>
-    R：リスタート</p>
+    C：カメラ切り替え　R：リスタート</p>
   <button id="start">スタート</button>
 </div>
 
@@ -44,6 +46,7 @@
   <div class="grp"><div class="btn" data-k="drift">⤼</div><div class="btn" data-k="down">▼</div><div class="btn" data-k="up">▲</div></div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
