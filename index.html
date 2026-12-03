@@ -21,6 +21,42 @@
     font-family: inherit; font-size: 20px; padding: 12px 32px; border: 0; border-radius: 0; background: #ffd23f; color: #222; cursor: pointer;
     box-shadow: 4px 4px 0 #c0392b;
   }
+  #garage { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+  #garage .gpanel {
+    pointer-events: auto; position: absolute; right: 0; top: 0; bottom: 0; width: min(400px, 100%); box-sizing: border-box;
+    background: rgba(12,14,18,.9); padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 14px 14px;
+    overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  @media (max-aspect-ratio: 1/1) { #garage .gpanel { top: auto; left: 0; width: 100%; height: 56%; padding-bottom: max(14px, env(safe-area-inset-bottom)); } }
+  .ghead { display: flex; justify-content: space-between; align-items: center; }
+  .ghead span { font-size: 24px; color: #ffd23f; letter-spacing: 2px; text-shadow: 2px 2px 0 #c0392b; }
+  #garage button { font-family: inherit; border: 0; border-radius: 0; cursor: pointer; }
+  #gclose { background: #ffd23f; color: #222; font-size: 16px; padding: 8px 20px; box-shadow: 3px 3px 0 #c0392b; }
+  .grow { display: grid; grid-template-columns: 6.5em 1fr 7.5em; align-items: center; gap: 8px; font-size: 13px; margin: 3px 0; }
+  .gbar { height: 10px; background: #2a2e35; }
+  .gbar i { display: block; height: 100%; background: linear-gradient(90deg, #ffd23f, #ff8a1d); transition: width .4s; }
+  .gval { text-align: right; white-space: nowrap; }
+  .gval small { opacity: .7; margin-left: 2px; }
+  .gdiff { display: block; font-size: 11px; animation: gfade 2.5s forwards; }
+  .gdiff.up { color: #59e07f; } .gdiff.down { color: #ff6b6b; }
+  @keyframes gfade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+  #gtabs { display: flex; flex-wrap: wrap; gap: 4px; }
+  #gtabs button { background: #2a2e35; color: #ddd; padding: 6px 10px; font-size: 14px; }
+  #gtabs button.on { background: #ffd23f; color: #222; }
+  #glist { display: flex; flex-direction: column; gap: 6px; }
+  .gpart { text-align: left; background: #20242b; color: #fff; padding: 8px 10px; border: 2px solid transparent !important; }
+  .gpart.on { border-color: #ffd23f !important; background: #2d2a1c; }
+  .gpart b { display: block; font-size: 15px; margin-bottom: 2px; }
+  .gpart span { font-size: 12px; opacity: .8; line-height: 1.4; }
+  .gnote, .gmsg { font-size: 12px; line-height: 1.5; margin: 0; opacity: .85; }
+  .gmsg { color: #ff8a8a; }
+  .gbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .gbtns button { background: #2f6fd8; color: #fff; padding: 8px 12px; font-size: 14px; }
+  .gbtns button:disabled { opacity: .4; cursor: default; }
+  .gcheck { font-size: 13px; }
+  .gprev { width: 100%; max-height: 120px; object-fit: contain; background: #000; image-rendering: pixelated; }
+  #overlay .btns { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  #overlay #garageBtn { background: #2f6fd8; color: #fff; box-shadow: 4px 4px 0 #13306b; }
   .hidden { display: none !important; }
   /* ボタンの大きさは画面幅に合わせる（5 個が横に並んでもはみ出さない）。ノッチやホームバーも避ける */
   #touch {
@@ -55,8 +91,18 @@
     ↑ / W：アクセル　↓ / S：ブレーキ・バック<br>
     ← → / A D：ハンドル　Space：ドリフト（サイドブレーキ）<br>
     C：カメラ切り替え　P：画質（PS1 / PS2 / HD）　M：BGM　R：リスタート</p>
-  <button id="start">スタート</button>
+  <div class="btns"><button id="start">スタート</button><button id="garageBtn">ガレージ</button></div>
 </div>
+
+<div id="garage" class="hidden">
+  <div class="gpanel">
+    <div class="ghead"><span>GARAGE</span><button id="gclose">決定</button></div>
+    <div id="gstats"></div>
+    <div id="gtabs"></div>
+    <div id="glist"></div>
+  </div>
+</div>
+<input type="file" id="gfile" accept="image/*" hidden>
 
 <div id="touch">
   <div class="grp"><div class="btn" data-k="left">◀</div><div class="btn" data-k="right">▶</div></div>
