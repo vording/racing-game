@@ -365,25 +365,25 @@ const PARTS = {
     ...[['red', 'レッド', '#d7263d'], ['blue', 'ブルー', '#1e5bd8'], ['yellow', 'イエロー', '#f2c40f'], ['orange', 'オレンジ', '#f2771d'],
       ['green', 'グリーン', '#1f9e57'], ['purple', 'パープル', '#7a3fb0'], ['pink', 'ピンク', '#e8509a'], ['teal', 'ターコイズ', '#0fb5c9'],
       ['black', 'ブラック', '#1a1c20'], ['gunmetal', 'ガンメタ', '#4a5058'], ['silver', 'シルバー', '#a8adb3'], ['white', 'パールホワイト', '#e9edf0']]
-      .map(([id, name, color]) => ({ id, name, desc: 'ボディの色。見た目だけで性能は変わらない', mod: {}, color })),
+      .map(([id, name, color]) => ({ id, name, desc: '', mod: {}, color })),
   ] },
   wheel: { label: 'ホイール', items: [ // 見た目だけ
-    { id: 'spoke10', name: '10 本スポーク', desc: 'シルバーの細い 10 本スポーク。見た目だけ', mod: {}, color: '#c9ced3' },
-    { id: 'gold6', name: 'ゴールド 6 本', desc: '金色の太い 6 本スポーク。見た目だけ', mod: {}, color: '#d4a72c' },
-    { id: 'white5', name: 'ホワイト 5 本', desc: 'ラリー風の白い 5 本スポーク。見た目だけ', mod: {}, color: '#f2f2f2' },
-    { id: 'mesh', name: 'メッシュ', desc: '細いスポークが網目状に並ぶクラシックなデザイン。見た目だけ', mod: {}, color: '#d5d9dd' },
-    { id: 'deep', name: 'ディープリム', desc: '磨いたリムと黒いスポーク。見た目だけ', mod: {}, color: '#1b1d20' },
-    { id: 'bronze', name: 'ブロンズ 7 本', desc: 'ブロンズの鍛造 7 本スポーク。見た目だけ', mod: {}, color: '#9a6b3a' },
-    { id: 'black10', name: 'ブラック 10 本', desc: 'マットブラックの 10 本スポーク。見た目だけ', mod: {}, color: '#25282c' },
-    { id: 'aero', name: 'エアロカバー', desc: '空力カバー付きのホイール。見た目だけ', mod: {}, color: '#5c636b' },
+    { id: 'spoke10', name: '10 本スポーク', desc: 'シルバーの細い 10 本スポーク', mod: {}, color: '#c9ced3' },
+    { id: 'gold6', name: 'ゴールド 6 本', desc: '金色の太い 6 本スポーク', mod: {}, color: '#d4a72c' },
+    { id: 'white5', name: 'ホワイト 5 本', desc: 'ラリー風の白い 5 本スポーク', mod: {}, color: '#f2f2f2' },
+    { id: 'mesh', name: 'メッシュ', desc: '細いスポークが網目状に並ぶクラシックなデザイン', mod: {}, color: '#d5d9dd' },
+    { id: 'deep', name: 'ディープリム', desc: '磨いたリムと黒いスポーク', mod: {}, color: '#1b1d20' },
+    { id: 'bronze', name: 'ブロンズ 7 本', desc: 'ブロンズの鍛造 7 本スポーク', mod: {}, color: '#9a6b3a' },
+    { id: 'black10', name: 'ブラック 10 本', desc: 'マットブラックの 10 本スポーク', mod: {}, color: '#25282c' },
+    { id: 'aero', name: 'エアロカバー', desc: '空力カバー付きのホイール', mod: {}, color: '#5c636b' },
   ] },
   light: { label: 'ライト', items: [ // 見た目だけ（夜のコースで路面を照らす色が変わる）
-    { id: 'halogen', name: 'ハロゲン', desc: '暖かみのある電球色。見た目だけで性能は変わらない', mod: {}, color: 0xffe2a8 },
-    { id: 'hid', name: 'HID', desc: '青白くシャープな光。見た目だけ', mod: {}, color: 0xdfeaff },
-    { id: 'yellow', name: 'イエロー', desc: 'ラリー風の黄色いライト。見た目だけ', mod: {}, color: 0xffc72e },
-    { id: 'blue', name: 'ブルー', desc: '青いライト。見た目だけ', mod: {}, color: 0x4f8cff },
-    { id: 'purple', name: 'パープル', desc: '紫のライト。見た目だけ', mod: {}, color: 0xb56bff },
-    { id: 'green', name: 'グリーン', desc: '緑のライト。見た目だけ', mod: {}, color: 0x4dff8a },
+    { id: 'halogen', name: 'ハロゲン', desc: '暖かみのある電球色', mod: {}, color: 0xffe2a8 },
+    { id: 'hid', name: 'HID', desc: '青白くシャープな光', mod: {}, color: 0xdfeaff },
+    { id: 'yellow', name: 'イエロー', desc: 'ラリー風の黄色いライト', mod: {}, color: 0xffc72e },
+    { id: 'blue', name: 'ブルー', desc: '青いライト', mod: {}, color: 0x4f8cff },
+    { id: 'purple', name: 'パープル', desc: '紫のライト', mod: {}, color: 0xb56bff },
+    { id: 'green', name: 'グリーン', desc: '緑のライト', mod: {}, color: 0x4dff8a },
   ] },
 };
 const PART_CATS = Object.keys(PARTS);
@@ -2978,7 +2978,7 @@ function renderGarageList() {
   }
   const cat = PARTS[garage.tab];
   const sw = (it) => it.color != null ? `<i class="gsw" style="background:${typeof it.color === 'number' ? '#' + it.color.toString(16).padStart(6, '0') : it.color}"></i>` : '';
-  list.innerHTML = cat.items.map((it) => `<button class="gpart ${playerParts[garage.tab] === it.id ? 'on' : ''}" data-part="${it.id}"><b>${sw(it)}${it.name}</b><span>${it.desc}</span></button>`).join('');
+  list.innerHTML = cat.items.map((it) => `<button class="gpart ${playerParts[garage.tab] === it.id ? 'on' : ''}" data-part="${it.id}"><b>${sw(it)}${it.name}</b>${it.desc ? `<span>${it.desc}</span>` : ''}</button>`).join('');
 }
 // ガレージの音：ドアの開け閉め、アイドリング（車種で変わる）、パーツ交換の音
 function garageIdle() {
