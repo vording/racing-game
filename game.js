@@ -505,7 +505,7 @@ function updateCar(car, dt, raceTime, frozen) {
       car.vx -= rx * vn * 1.25; car.vy -= ry * vn * 1.25;
       const scrape = Math.exp(-1.5 * dt);
       car.vx *= scrape; car.vy *= scrape;
-      if (car.isPlayer) sound.bump(Math.min(1, vn / (15 * U)));
+      if (car.isPlayer) sound.bump(Math.min(1, vn / (15 * U)), 'wall');
     }
     car.lat = limit * side;
   }
@@ -629,7 +629,7 @@ function collideCars(cars) {
           const ia = imp * share * tb.mass * ta.bump, ib = imp * share * ta.mass * tb.bump;
           a.vx -= nx * ia; a.vy -= ny * ia;
           b.vx += nx * ib; b.vy += ny * ib;
-          if (a.isPlayer || b.isPlayer) sound.bump(Math.min(1, -rel / (10 * U)));
+          if (a.isPlayer || b.isPlayer) sound.bump(Math.min(1, -rel / (10 * U)), 'car', a.isPlayer ? b : a);
         }
       }
     }
@@ -673,7 +673,7 @@ function collideObstacles(car) {
       if (vn < 0) {
         car.vx -= nx * vn * 1.3; car.vy -= ny * vn * 1.3;
         car.vx *= 0.8; car.vy *= 0.8;
-        if (car.isPlayer) sound.bump(Math.min(1, -vn / (10 * U)));
+        if (car.isPlayer) sound.bump(Math.min(1, -vn / (10 * U)), 'wall');
       }
     }
   }
@@ -694,6 +694,63 @@ function addSkid(car) {
 }
 
 // ===== サウンド（WebAudio）=====
+// ===== 効果音（sounds/ の mp3）=====
+// http(s) で開いたときは Web Audio で再生（左右の定位つき）。file:// で fetch できないときは <audio> で鳴らす
+const SAMPLE_NAMES = ['crash', 'accident', 'race_start', 'rev', 'supercar_pass', 'pass', 'truck_idle', 'idle', 'hatch', 'stop', 'sharp_turn',
+  'blinker', 'engine_start1', 'engine_start2', 'engine_stop', 'gear', 'horn', 'door_close', 'door_open', 'brake', 'rocket_start', 'interior',
+  'skid1', 'skid2', 'unlock'];
+const samples = {
+  buf: {}, el: {},
+  load(ctx) {
+    if (this.loaded) return;
+    this.loaded = true;
+    for (const n of SAMPLE_NAMES) {
+      const url = `sounds/${n}.mp3`;
+      (location.protocol === 'file:' ? Promise.reject() : fetch(url)).then((r) => { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
+        .then((b) => ctx.decodeAudioData(b)).then((buf) => { this.buf[n] = buf; })
+        .catch(() => { const a = new Audio(url); a.preload = 'auto'; this.el[n] = a; });
+    }
+  },
+  // 鳴らす。戻り値の stop(フェード秒) と vol(音量) で後から操作できる
+  play(n, { vol = 1, pan = 0, rate = 1, loop = false, offset = 0, dur } = {}) {
+    const ctx = sound.ctx;
+    if (!ctx) return null;
+    const none = { stop() {}, vol() {} };
+    if (this.buf[n]) {
+      const src = ctx.createBufferSource(), g = ctx.createGain();
+      src.buffer = this.buf[n]; src.loop = loop; src.playbackRate.value = rate;
+      g.gain.value = vol;
+      let out = g;
+      if (ctx.createStereoPanner && pan) { const pn = ctx.createStereoPanner(); pn.pan.value = pan; g.connect(pn); out = pn; }
+      src.connect(g); out.connect(sound.sfx);
+      const t = ctx.currentTime;
+      src.start(t, offset);
+      if (dur) { g.gain.setValueAtTime(vol, t + dur - 0.15); g.gain.linearRampToValueAtTime(0, t + dur); src.stop(t + dur + 0.05); }
+      return {
+        stop(fade = 0.1) { const t = ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + fade); try { src.stop(t + fade + 0.05); } catch (e) { /* 停止済み */ } },
+        vol(v) { g.gain.setTargetAtTime(v, ctx.currentTime, 0.1); },
+      };
+    }
+    if (this.el[n]) {
+      const a = this.el[n].cloneNode();
+      const set = (v) => { a.volume = Math.max(0, Math.min(1, v * 0.8)); };
+      set(vol); a.loop = loop; a.playbackRate = rate; a.currentTime = offset;
+      a.play().catch(() => {});
+      let timer = dur ? setTimeout(() => a.pause(), dur * 1000) : null;
+      return {
+        stop(fade = 0.1) {
+          clearTimeout(timer);
+          const v0 = a.volume, t0 = performance.now();
+          const step = () => { const k = (performance.now() - t0) / (fade * 1000); if (k >= 1) { a.pause(); return; } a.volume = v0 * (1 - k); requestAnimationFrame(step); };
+          step();
+        },
+        vol: set,
+      };
+    }
+    return none;
+  },
+};
+
 const sound = {
   ctx: null,
   bgmOn: (() => { try { return localStorage.getItem('turbo-bgm') !== 'off'; } catch (e) { return true; } })(),
@@ -730,7 +787,7 @@ const sound = {
       this.sqTone = sqTone;
       this.squeal.connect(this.sfx);
       sqTone.start(); vib.start(); noise.start();
-
+      samples.load(ctx);
     } catch (e) { this.ctx = null; }
   },
   voice(car) {
@@ -831,13 +888,88 @@ const sound = {
     this.beep(1760, 0.14, 0.09);
     if (best) this.beep(2349, 0.2, 0.09, 0.12);
   },
-  bump(v) { if (v > 0.15) this.beep(70, 0.08 * v + 0.05); },
+  // ぶつかった音：壁は「自動車事故」、車どうしは「カークラッシュ」。弱い当たりは小さく短く
+  bump(v, kind = 'wall', other = null) {
+    if (!this.ctx || v < 0.12) return;
+    const t = this.ctx.currentTime;
+    if (t - (this.lastBump || 0) < 0.35) return;
+    this.lastBump = t;
+    if (v > 0.55 && kind === 'wall') samples.play('accident', { vol: 0.5 + 0.4 * v, offset: 0.05 });
+    else samples.play('crash', { vol: 0.25 + 0.6 * v, rate: 1.1 - 0.2 * v, dur: v > 0.4 ? undefined : 0.6 });
+    // ぶつけられた AI はクラクションで怒る
+    if (other && v > 0.3 && Math.random() < 0.6) setTimeout(() => samples.play('horn', { vol: 0.45, pan: other.pan || 0, rate: 0.9 + Math.random() * 0.25 }), 350);
+  },
+  // 1 回だけ鳴らす（cool 秒は同じ音を鳴らさない）
+  once(key, cool, n, opt) {
+    if (!this.ctx) return null;
+    const t = this.ctx.currentTime;
+    this.cool = this.cool || {};
+    if (t < (this.cool[key] || 0)) return null;
+    this.cool[key] = t + cool;
+    return samples.play(n, opt);
+  },
+  // 走行中の効果音：ギアチェンジ・ブレーキ・急カーブ・ほかの車の通過・車内の音
+  driveFx(p, cars, dt) {
+    if (!this.ctx) return;
+    const kmh = Math.hypot(p.vx, p.vy) * 0.36;
+    const fx = Math.cos(p.angle), fy = Math.sin(p.angle);
+    const vf = p.vx * fx + p.vy * fy;
+    if (game.state === 'race') {
+      if (p.gear > (this.prevGear || 1) && p.gear > 1 && p.input.up) samples.play('gear', { vol: 0.35 });
+      const braking = p.input.down && vf > 5 * U;
+      if (braking && !this.braking) {
+        if (kmh > 90) this.skid = this.once('skid', 1.5, Math.random() < 0.5 ? 'skid1' : 'skid2', { vol: 0.25 + 0.3 * Math.min(1, (kmh - 90) / 100) });
+        else if (kmh > 30) this.once('brake', 1, 'brake', { vol: 0.4 });
+      }
+      if (!braking && this.braking && this.skid) { this.skid.stop(0.15); this.skid = null; }
+      this.braking = braking;
+      if ((p.squeal || 0) > 0.7 && kmh > 90) this.once('turn', 10, 'sharp_turn', { vol: 0.3, dur: 4 });
+      // 横を抜いた・抜かれた：前後が入れ替わった瞬間に近ければ通過音
+      for (const c of cars) {
+        if (c === p) continue;
+        const dx = c.x - p.x, dy = c.y - p.y;
+        const ahead = dx * fx + dy * fy, side = -dx * fy + dy * fx;
+        const sign = Math.sign(ahead);
+        if (c.passSign && sign !== c.passSign && Math.abs(side) < 7 * U && Math.abs(ahead) < 6 * U) {
+          const rel = Math.abs((c.vx - p.vx) * fx + (c.vy - p.vy) * fy) * 0.36;
+          if (rel > 12) this.once('pass', 1.2, Math.random() < 0.5 ? 'pass' : 'supercar_pass', { vol: Math.min(0.7, 0.25 + rel / 80), pan: Math.max(-0.8, Math.min(0.8, side / (5 * U))), dur: 3 });
+        }
+        c.passSign = sign;
+        c.pan = Math.max(-0.8, Math.min(0.8, side / (8 * U)));
+      }
+    }
+    this.prevGear = p.gear;
+    // 運転席カメラでは車内の音を小さく流す
+    const inside = CAM_MODES[game.camMode] === 'hood' && (game.state === 'race' || game.state === 'countdown');
+    if (inside && !this.interior) this.interior = samples.play('interior', { vol: 0.35, loop: true });
+    if (!inside && this.interior) { this.interior.stop(0.3); this.interior = null; }
+  },
+  // レースの区切りの音
+  raceStart() {
+    this.stopLoops();
+    this.ignition = samples.play(Math.random() < 0.5 ? 'engine_start1' : 'engine_start2', { vol: 0.7 });
+  },
+  raceGo(rocket) {
+    if (this.ignition) { this.ignition.stop(0.6); this.ignition = null; }
+    this.crowd = samples.play('race_start', { vol: 0.55 });
+    if (this.crowd) setTimeout(() => { if (this.crowd) { this.crowd.stop(2.5); this.crowd = null; } }, 6000);
+    if (rocket) samples.play('rocket_start', { vol: 0.6 });
+  },
+  raceEnd() {
+    this.stopLoops();
+    samples.play('stop', { vol: 0.6 });
+    setTimeout(() => samples.play('engine_stop', { vol: 0.6 }), 1800);
+  },
+  stopLoops() {
+    for (const k of ['ignition', 'crowd', 'interior', 'skid']) if (this[k]) { this[k].stop(0.3); this[k] = null; }
+  },
   mute() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     for (const v of this.voices.values()) v.gain.gain.setTargetAtTime(0, t, 0.1);
     this.squeal.gain.setTargetAtTime(0, t, 0.05);
     if (this.whistleG) this.whistleG.gain.setTargetAtTime(0, t, 0.05);
+    this.stopLoops();
   },
   toggleBgm() {
     this.bgmOn = !this.bgmOn;
@@ -975,6 +1107,7 @@ addEventListener('keydown', (e) => {
   if (garage.open) return;
   if (e.code === 'KeyR' && game.state !== 'title') startRace();
   if (e.code === 'KeyM') sound.toggleBgm();
+  if (e.code === 'KeyH' && !e.repeat) { if (!sound.ctx) sound.init(); samples.play('horn', { vol: 0.6 }); }
   if (e.code === 'Enter' && (game.state === 'title' || game.state === 'result')) startRace();
 });
 addEventListener('keyup', (e) => { if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false; });
@@ -1007,6 +1140,7 @@ function startRace(byUser = true) {
   if (byUser && !sound.ctx) sound.init();
   if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
   sound.stopBgm(); // BGM はカウントダウンが終わってから
+  sound.raceStart(); // エンジンをかける音
   clearSkids();
   game.lapPopup = null;
   if (typeof clearSmoke === 'function') clearSmoke();
@@ -1040,6 +1174,7 @@ function startRace(byUser = true) {
 function finishRace() {
   game.state = 'result';
   sound.mute();
+  sound.raceEnd();
   const p = game.player;
   const best = Math.min(...p.lapTimes);
   let newRecord = false;
@@ -1100,7 +1235,7 @@ function update(dt) {
     game.countdown -= dt;
     const n = Math.ceil(game.countdown);
     if (n < game.lastBeep) { game.lastBeep = n; sound.beep(n > 0 ? 440 : 880, n > 0 ? 0.15 : 0.4); }
-    if (game.countdown <= 0) { game.state = 'race'; game.goFlash = 1; sound.startBgm(); }
+    if (game.countdown <= 0) { game.state = 'race'; game.goFlash = 1; sound.startBgm(); sound.raceGo(keys.up); }
   }
   const racing = game.state === 'race' || game.state === 'result';
   if (racing) game.time += dt;
@@ -1134,7 +1269,7 @@ function update(dt) {
   if (game.goFlash) game.goFlash = Math.max(0, game.goFlash - dt);
   if (game.lapPopup) { game.lapPopup.life -= dt; if (game.lapPopup.life <= 0) game.lapPopup = null; }
   for (const car of game.cars) if (car.respawnFlash) car.respawnFlash = Math.max(0, car.respawnFlash - dt * 3);
-  if (game.state === 'race' || game.state === 'countdown') sound.update(p, game.cars, dt);
+  if (game.state === 'race' || game.state === 'countdown') { sound.update(p, game.cars, dt); sound.driveFx(p, game.cars, dt); }
 }
 
 // =====================================================================
@@ -2646,9 +2781,11 @@ function emitSmoke(x, y, z, vx, vz, k) {
 function updateSmoke(dt) {
   // 鳴いているタイヤ（後輪）から煙を出す
   for (const car of game.cars) {
-    const k = car.squeal || 0;
-    if (k < 0.25) { car.smokeAcc = 0; continue; }
-    car.smokeAcc = (car.smokeAcc || 0) + dt * 70 * k;
+    // 急カーブ（コースの半径 60m 未満）でタイヤが強く鳴いているときだけ
+    const sharp = Math.abs(track.curv[car.idx] || 0) > 1 / (60 * U);
+    const k = sharp ? Math.max(0, ((car.squeal || 0) - 0.55) / 0.45) : 0;
+    if (k <= 0) { car.smokeAcc = 0; continue; }
+    car.smokeAcc = (car.smokeAcc || 0) + dt * 35 * k;
     const fx = Math.cos(car.angle), fy = Math.sin(car.angle), rx = -fy, ry = fx;
     while (car.smokeAcc >= 1) {
       car.smokeAcc -= 1;
@@ -2892,7 +3029,22 @@ function renderGarageList() {
   const cat = PARTS[garage.tab];
   list.innerHTML = cat.items.map((it) => `<button class="gpart ${playerParts[garage.tab] === it.id ? 'on' : ''}" data-part="${it.id}"><b>${it.name}</b><span>${it.desc}</span></button>`).join('');
 }
+// ガレージの音：ドアの開け閉め、アイドリング（車種で変わる）、パーツ交換の音
+function garageIdle() {
+  if (garage.idle) garage.idle.stop(0.4);
+  garage.idle = garage.open ? samples.play(playerModel === 'kodiak' ? 'truck_idle' : 'idle', { vol: 0.22, loop: true }) : null;
+}
+function garagePartSound(cat) {
+  if (garage.fx) garage.fx.stop(0.2);
+  const pick = { tyre: ['gear', 0.5], body: ['hatch', 0.5], engine: ['rev', 0.55, 4], muffler: ['rev', 0.55, 4], light: ['blinker', 0.6, 1.5] }[cat];
+  if (!pick) return;
+  garage.fx = samples.play(pick[0], { vol: pick[1], dur: pick[2] });
+}
 function openGarage() {
+  if (!sound.ctx) sound.init();
+  if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
+  samples.play('door_open', { vol: 0.6 });
+  setTimeout(garageIdle, 500);
   garage.open = true;
   garage.prevStats = null;
   garageRebuild();
@@ -2903,6 +3055,9 @@ function openGarage() {
 }
 function closeGarage() {
   garage.open = false;
+  samples.play('door_close', { vol: 0.6 });
+  garageIdle();
+  if (garage.fx) { garage.fx.stop(0.3); garage.fx = null; }
   gEl.classList.add('hidden');
   document.getElementById('overlay').classList.remove('hidden');
   camera.clearViewOffset();
@@ -2944,11 +3099,11 @@ document.getElementById('glist').addEventListener('click', (e) => {
   if (t.dataset.model) {
     playerModel = t.dataset.model; savePlayerModel();
     garageRebuild(); renderGarageList(); renderGarageStats();
-    sound.ctx && sound.beep(1320, 0.05, 0.05);
+    samples.play('unlock', { vol: 0.9 }); garageIdle();
   } else if (t.dataset.part) {
     playerParts[garage.tab] = t.dataset.part; saveParts();
     garageRebuild(); renderGarageList(); renderGarageStats();
-    sound.ctx && sound.beep(1320, 0.05, 0.05);
+    garagePartSound(garage.tab);
   } else if (t.id === 'gpick') gFile.click();
   else if (t.id === 'gflip' && playerBody) { playerBody.flip = !playerBody.flip; savePlayerBody(); garageRebuild(); }
   else if (t.id === 'greset') { playerBody = null; savePlayerBody(); garageRebuild(); renderGarageList(); }
